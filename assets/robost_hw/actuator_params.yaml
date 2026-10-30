@@ -1,0 +1,85 @@
+# robost_hw (RS06 r11, URDF v14) — 액추에이터 · 접촉 · 무작위화 파라미터 (2026-10-27)
+# "est" = 추정값 (실측 없음). 실물 측정 뒤 바꿀 것. 단위 SI (N.m, rad, rad/s, kg.m^2).
+# 조인트 이름: {FR,FL,RR,RL}_{hip,thigh,calf}_joint (hip = 롤 x축, thigh = 피치 y축, calf = 무릎 y축)
+
+motors:                         # 규격서 (RobStride 02 / 06 사용자 매뉴얼 1.3 · 1.4), 48 V, 출력축 기준
+  RS02:
+    peak_torque: 17.0
+    rated_torque: 6.0
+    no_load_rpm: 410
+    gear_ratio: 7.75
+    rotor_inertia: 0.0042
+    tn_curve_rpm_Nm: [[0, 17.0], [220, 17.0], [250, 15.3], [300, 12.0], [350, 7.7], [380, 4.0], [400, 1.5], [410, 0.0]]
+  RS06:
+    peak_torque: 36.0
+    rated_torque: 11.0
+    no_load_rpm: 480            # 규격서 표기. 48 V T-N 곡선은 약 430 rpm 에서 끝나므로 그 위는 토크 0 으로 봄
+    gear_ratio: 9.0
+    rotor_inertia: 0.012
+    tn_curve_rpm_Nm: [[0, 36.0], [280, 36.0], [300, 33.0], [350, 26.0], [390, 20.0], [415, 15.0], [428, 10.0], [430, 5.0], [432, 0.0]]
+  braking: 전류 제한만 (피크 토크). T-N 곡선은 모터가 부하를 미는 동안 (tau * w > 0) 만 적용
+  usage: MPC (src/robost/mpc/src/actuator_model.cpp) 는 이 곡선 사용. Python RL (hardware.py) 은 아직 아래 joints 의 직선 근사 사용
+
+joints:
+  hip:            # 롤, RobStride 02 직결
+    motor: RS02
+    gear_ratio: 7.75
+    effort_limit: 17.0          # 채택 한계 (= 모터 피크)
+    rated_torque: 6.0           # 규격서 7 은 방열판 조건
+    velocity_limit: 42.94       # 무부하 410 rpm
+    torque_speed: linear        # Python RL 근사 (est): tau_max(w) = effort_limit * (1 - |w|/velocity_limit). 규격서 곡선은 motors.RS02
+    armature: 0.0042            # 규격서 출력측 회전자 관성
+    friction_static: 0.10       # est
+    damping_viscous: 0.05       # est
+  thigh:          # 허벅지 피치, RobStride 06 직결
+    motor: RS06
+    gear_ratio: 9.0
+    effort_limit: 23.0          # 채택 한계 (모터 피크 36)
+    rated_torque: 11.0
+    velocity_limit: 50.27       # 480 rpm
+    torque_speed: linear        # Python RL 근사 (est). 규격서 곡선은 motors.RS06
+    armature: 0.012
+    friction_static: 0.15       # est
+    damping_viscous: 0.05       # est
+  calf:           # 무릎, RobStride 06 + 4절 링크 (knee_linkage.csv)
+    motor: RS06
+    effort_limit: 30.0          # 채택 한계 (관절측, 구조 · 발열). 모터는 전 범위에서 48 N.m 이상 낼 수 있음
+    urdf_constant_ratio: 1.48   # URDF 직결 조인트의 대표값
+    ratio_range: [1.339, 2.162] # phi 50 – 140 deg (knee_linkage.csv). 55 – 135 deg 에서는 1.339 – 1.736, 서기 1.528
+    velocity_limit: 33.96       # URDF 값 (= 50.27 / 1.48). 실제는 50.27 / |ratio(q)| = 23.3 – 37.5 rad/s
+    armature: 0.02628           # URDF 값 (= 0.012 * 1.48^2). 실제 0.0215 – 0.0561 (q 에 따라)
+    friction_static: 0.20       # est (링크 · 부싱 · 니들 베어링 포함)
+    damping_viscous: 0.08       # est
+    note: 실제 한계는 hardware.py 의 joint_velocity_limits(q), reflected_armatures(q) 가 매 스텝 적용
+  urdf_dynamics: {damping: 0.05, friction: 0.02}   # est. URDF 12 관절 공통 값 (위 friction_static · damping_viscous 는 무작위화 기준값)
+
+joint_soft_limits_deg:          # URDF safety_controller 와 같은 의미
+  calf_phi: [50, 140]           # 하드 한계는 50 – 145
+  thigh: [-150, 150]            # v5 에서 몸통 옆면 틈 8 mm 확보. v14 (판금 허벅지 · 절곡 통 몸통) 는 간섭 검사 안 함
+
+operating_limits:
+  yaw_rate_command_max: 1.5     # rad/s. 2.0 이면 롤 권선 152 C > 145 C. 2분 이내면 3.0 까지 (v5 18.1 kg 기준 분석)
+  standing_height: 0.37         # 피치축 → 발 중심 (m), base 원점 높이 0.395
+  jumping: not_required         # 사용자 우선순위: 점프 · 고속 스핀 불필요 (점프 피크 전류 177 A > 배터리 연속 90 A)
+
+contact:
+  foot: {shape: sphere, radius: 0.02477, material: TPU 95A}
+  sim: {condim: 4, friction: [0.8, 0.003, 0.0001], stair_strip_sliding: 1.25}   # simulation/contact.py
+  friction: [0.6, 1.0]          # 무작위화 범위
+  restitution: 0.0
+
+domain_randomization_suggested:
+  link_mass_scale: [0.9, 1.1]
+  payload_extra_kg: [-0.5, 1.0]         # 전장 3.2 kg (사용자 지정, 배치 예상도 질량 비례 축소, est). 총 16.87 kg. 시뮬레이션 가정 5.0 kg 판 (총 18.67 kg) 은 robost_hw_payload5kg.urdf
+  base_com_offset_m: [-0.02, 0.02]      # est. AGX 앞 / 뒤 배치 미정 (뒤집으면 전장 무게중심 +0.018 m 앞으로)
+  motor_strength_scale: [0.85, 1.05]    # est
+  joint_friction_scale: [0.5, 2.0]      # est
+  joint_damping_scale: [0.5, 2.0]       # est
+  action_latency_s: [0.0, 0.01]         # est (CAN)
+  joint_position_offset_rad: [-0.03, 0.03]   # est. 다리 탄성 흉내. v5 PPA-CF 다리 FEA (트롯 발끝 처짐 약 12 mm) 기준, v14 하이브리드 다리는 FEA 없음
+  imu_noise: {gyro_rad_s: 0.01, acc_m_s2: 0.05}   # est
+
+sensors:                        # URDF fixed 프레임 (base 기준, m)
+  imu_link: [-0.055, -0.071, -0.054]       # CAN · IMU 보드 중심 (배치 예상도, est)
+  camera_link: [0.1655, 0.0, 0.0615]       # RealSense D435i, 15 deg 아래로 (rpy 0 0.2618 0)
+  lidar_link: [0.0, 0.0, 0.0905]           # 2D 라이다 중심

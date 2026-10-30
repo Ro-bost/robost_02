@@ -17,7 +17,7 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 
-from robost.paths import RS06_PACKAGE
+from robost.paths import ROBOST_HW
 
 LEGS = ("FR", "FL", "RR", "RL")
 JOINT_NAMES = tuple(f"{leg}_{part}_joint" for leg in LEGS for part in ("hip", "thigh", "calf"))
@@ -71,7 +71,7 @@ class Hardware:
 
 @lru_cache(maxsize=1)
 def _knee_table():
-    with (RS06_PACKAGE / "knee_linkage.csv").open(newline="") as stream:
+    with (ROBOST_HW / "knee_linkage.csv").open(newline="") as stream:
         rows = list(csv.DictReader(stream))
     angles = np.array([float(row["q_calf_rad"]) for row in rows])[::-1]
     ratios = np.array([float(row["ratio"]) for row in rows])[::-1]
@@ -83,10 +83,10 @@ def get_hardware(payload: str = "nominal") -> Hardware:
     """Read the current RS06 nominal or supplied 5 kg comparison model."""
     if payload not in ("nominal", "5kg"):
         raise ValueError(f"Unsupported RS06 payload: {payload!r}")
-    urdf = RS06_PACKAGE / (
-        "rs06_quadruped.urdf" if payload == "nominal" else "rs06_quadruped_payload5kg.urdf"
+    urdf = ROBOST_HW / (
+        "robost_hw.urdf" if payload == "nominal" else "robost_hw_payload5kg.urdf"
     )
-    summary = json.loads((RS06_PACKAGE / "urdf_summary.json").read_text())
+    summary = json.loads((ROBOST_HW / "urdf_summary.json").read_text())
     pose = {
         f"{leg}_{part}_joint": angle
         for leg in LEGS

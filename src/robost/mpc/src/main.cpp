@@ -36,7 +36,7 @@ struct Options {
   double speed = 1.0;
   double torque_scale = 1.0;  // scales the whole motor envelope (1 = the real RS02 / RS06)
   bool motor_caps = false;    // allow the RS06 thigh its 36 N m peak instead of the 23 N m cap
-  std::string knee_csv = "assets/rs06/knee_linkage.csv";
+  std::string knee_csv = "assets/robost_hw/knee_linkage.csv";
   double stair_pitch_weight = 40.0;  // MPC pitch weight when the scene has stairs
   double stair_roll_weight = 100.0;  // MPC roll weight when the scene has stairs
   double tread_margin = 0.07;        // [m] footholds stay this far from every riser

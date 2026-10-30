@@ -19,7 +19,7 @@ class ModelTests(unittest.TestCase):
 
     def test_supplied_mass_and_full_inertia_are_preserved(self):
         model = self.model
-        self.assertAlmostEqual(model.body_mass.sum(), 18.082756, places=8)
+        self.assertAlmostEqual(model.body_mass.sum(), 16.873105, places=8)
         self.assertEqual(model.nbody, len(self.source.findall("link")) + 1)
         for link in self.source.findall("link"):
             inertial = link.find("inertial")
@@ -66,7 +66,7 @@ class ModelTests(unittest.TestCase):
                 else:
                     self.fail(f"Unexpected source collision shape: {shape.tag}")
                 count += 1
-        self.assertEqual(count, 35)
+        self.assertEqual(count, 39)
         for index, name in enumerate(JOINT_NAMES):
             np.testing.assert_allclose(
                 self.model.joint(name).range, self.hardware.joint_ranges[index]
@@ -82,7 +82,7 @@ class ModelTests(unittest.TestCase):
         for leg in ("FR", "FL", "RR", "RL"):
             self.assertEqual(model.site(leg).bodyid[0], model.body(leg + "_foot").id)
         comparison = robot_spec(payload="5kg").compile()
-        self.assertAlmostEqual(comparison.body_mass.sum(), 18.720756, places=8)
+        self.assertAlmostEqual(comparison.body_mass.sum(), 18.6731, places=8)
         self.assertGreater(len(np.unique(model.geom_rgba, axis=0)), 4)
 
     def test_tpu_parameters_are_limited_to_the_four_foot_collision_geoms(self):
@@ -102,9 +102,9 @@ class ModelTests(unittest.TestCase):
         hw = self.hardware
         q = np.array([hw.standing_joint_positions[name] for name in JOINT_NAMES])
         q[2::3] = -2.53073  # Supplied hard limit and CSV row, not rounded README.
-        np.testing.assert_allclose(hw.knee_ratio(q[2::3]), -3.7841)
-        np.testing.assert_allclose(hw.joint_velocity_limits(q)[2::3], 480 * 2 * np.pi / 60 / 3.7841)
-        np.testing.assert_allclose(hw.reflected_armatures(q)[2::3], 0.012 * 3.7841**2)
+        np.testing.assert_allclose(hw.knee_ratio(q[2::3]), -4.137)
+        np.testing.assert_allclose(hw.joint_velocity_limits(q)[2::3], 480 * 2 * np.pi / 60 / 4.137)
+        np.testing.assert_allclose(hw.reflected_armatures(q)[2::3], 0.012 * 4.137**2)
         np.testing.assert_allclose(hw.torque_envelope(q, np.zeros(12)), hw.effort_limits)
         np.testing.assert_allclose(hw.torque_envelope(q, hw.joint_velocity_limits(q)), 0.0)
         self.assertTrue(np.all(hw.torque_envelope(q, np.ones(12) * 10) <= hw.effort_limits))

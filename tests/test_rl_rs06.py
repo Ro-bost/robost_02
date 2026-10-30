@@ -408,7 +408,7 @@ class AdaptationTests(unittest.TestCase):
                     self.assertEqual(
                         hashlib.sha256(content).hexdigest(), early["source_snapshot_sha256"][name]
                     )
-                self.assertIn("rs06_quadruped.urdf", early["model_input_sha256"])
+                self.assertIn("robost_hw.urdf", early["model_input_sha256"])
                 self.assertIn("rs06_training.json", early["model_input_sha256"])
                 for name, expected in early["model_input_sha256"].items():
                     content = (output / "model_inputs" / name).read_bytes()

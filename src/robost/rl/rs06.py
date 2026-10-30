@@ -20,7 +20,7 @@ from mjlab.managers import CurriculumTermCfg, RewardTermCfg, TerminationTermCfg
 from mjlab.terrains import TerrainEntityCfg
 from mjlab.terrains.terrain_generator import TerrainGeneratorCfg, TerrainGeometry, TerrainOutput
 
-from robost.paths import CONFIG, RS06_PACKAGE
+from robost.paths import CONFIG, ROBOST_HW
 from robost.rl import base, rhythm, stairs
 from robost.simulation.terrain import FRICTION, Terrain
 
@@ -194,9 +194,9 @@ def train(args):
                 target.write_bytes(value)
             inputs = [
                 hardware.urdf,
-                RS06_PACKAGE / "actuator_params.yaml",
-                RS06_PACKAGE / "knee_linkage.csv",
-                RS06_PACKAGE / "urdf_summary.json",
+                ROBOST_HW / "actuator_params.yaml",
+                ROBOST_HW / "knee_linkage.csv",
+                ROBOST_HW / "urdf_summary.json",
                 CONFIG / "courses.json",
                 CONFIG / "rs06_training.json",
             ]

@@ -4,5 +4,5 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "src" / "robost"
-RS06_PACKAGE = ROOT / "assets" / "rs06"
+ROBOST_HW = ROOT / "assets" / "robost_hw"
 CONFIG = ROOT / "config"

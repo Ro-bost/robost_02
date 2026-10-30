@@ -1,18 +1,18 @@
 # URDF and Stair Map Updates
 
-MuJoCo simulation for the **RS06 v5 quadruped**, with an updated URDF and a stair map based on measured dimensions. Robot and terrain construction are independent of the controller, so the same scene can be used for reinforcement learning or MPC development.
+MuJoCo simulation for the **robost_hw quadruped** (RS06 r11, URDF v14), with an updated URDF and a stair map based on measured dimensions. Robot and terrain construction are independent of the controller, so the same scene can be used for reinforcement learning or MPC development.
 
 ## Preview
 
-### Current robot: RS06 v5
+### Current robot: robost_hw (RS06 r11, URDF v14)
 
-![RS06 v5 URDF rendered in MuJoCo in the standing pose](assets/images/rs06_robot.png)
+![robost_hw URDF rendered in MuJoCo in the standing pose](assets/images/robost_hw_robot.png)
 
-The supplied RS06 v5 URDF and STL meshes, rendered in the standing pose.
+The supplied robost_hw URDF v14 and STL meshes (hybrid leg R6, bent-shell torso), rendered in the standing pose.
 
 ### Robot and stair scene
 
-![RS06 v5 at the start of the measured stair map in MuJoCo](assets/images/rs06_stairs.png)
+![robost_hw at the start of the measured stair map in MuJoCo](assets/images/robost_hw_stairs.png)
 
 The robot at its initial standing pose beside the complete 18 cm stair course, including the raised edge strips. This is a static scene preview.
 
@@ -20,7 +20,7 @@ The robot at its initial standing pose beside the complete 18 cm stair course, i
 
 | Parameter | Default |
 |---|---|
-| Robot mass, including electronics | 18.082756 kg |
+| Robot mass, including electronics | 16.873105 kg |
 | Actuated joints | 12 |
 | Hip / thigh / calf torque limits | 17 / 23 / 30 Nm |
 | Lower tread to nosing top / rear riser to nosing tip | 18 / 32 cm |
@@ -32,7 +32,7 @@ The robot at its initial standing pose beside the complete 18 cm stair course, i
 | TPU foot geom friction (sliding / torsional / rolling) | 0.8 / 0.003 m / 0.0001 m |
 | TPU foot contact dimensions (`condim`) | 4: normal, two tangential, torsional |
 
-Robot assets are in `assets/rs06/`. Terrain dimensions are in `config/courses.json`. The URDF mass, inertia, joint limits and collision geometry are retained.
+Robot assets are in `assets/robost_hw/`. Terrain dimensions are in `config/courses.json`. The URDF mass, inertia, joint limits and collision geometry are retained.
 
 The approved side section is repeated symmetrically on ascent and descent, with
 nosings at both ends of the landing. At the default 18 cm setting, the landing's

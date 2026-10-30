@@ -29,7 +29,7 @@ from mjlab.tasks.velocity.config.go1.rl_cfg import unitree_go1_ppo_runner_cfg
 from mjlab.tasks.velocity import mdp
 from mjlab.rl import MjlabOnPolicyRunner, RslRlVecEnvWrapper
 
-from robost.paths import RS06_PACKAGE, SOURCE, CONFIG
+from robost.paths import ROBOST_HW, SOURCE, CONFIG
 from robost.simulation.hardware import get_hardware
 from robost.simulation.contact import configure_foot_contacts
 from robost.simulation.terrain import Terrain, add_to_spec
@@ -736,9 +736,9 @@ def evaluate(args, cfg_factory=make_cfg):
     # Preserve small model inputs as well as the compiled mesh-bearing MJB.
     inputs = [
         hardware.urdf,
-        RS06_PACKAGE / "actuator_params.yaml",
-        RS06_PACKAGE / "knee_linkage.csv",
-        RS06_PACKAGE / "urdf_summary.json",
+        ROBOST_HW / "actuator_params.yaml",
+        ROBOST_HW / "knee_linkage.csv",
+        ROBOST_HW / "urdf_summary.json",
         CONFIG / "courses.json",
     ]
     input_dir = args.output / "model_inputs"

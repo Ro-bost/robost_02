@@ -53,7 +53,7 @@ struct ActuatorStats {
 
 class ActuatorModel {
  public:
-  // `knee_csv`: assets/rs06/knee_linkage.csv. `dof`/`act` index the 12 joints
+  // `knee_csv`: assets/robost_hw/knee_linkage.csv. `dof`/`act` index the 12 joints
   // in controller order (FR, FL, RR, RL x hip, thigh, calf). Also sets the
   // model's actuator and joint torque ranges to the joint caps.
   // `strength_scale` multiplies the whole envelope (1 = the real motors).
