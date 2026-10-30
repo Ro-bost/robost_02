@@ -42,6 +42,9 @@ struct Options {
   double tread_margin = 0.07;        // [m] footholds stay this far from every riser
   double stair_clearance = 0.06;     // [m] swing apex above the highest terrain on the path
   bool contact_gating = true;        // stairs: gait clock waits for real contact
+  bool contact_check = true;         // flat: stance force only while the foot touches the ground
+  bool swing_ff = true;              // swing-leg feedforward (Di Carlo et al. eq. 2)
+  double f_max = 0.0;                // [N] MPC normal force cap (0 = what the motors hold)
   bool sensed_contact = false;       // contact from motor torques + IMU instead of simulator data
   double noise_scale = 1.0;          // sensor noise multiplier for the estimator
   double standoff = 0.16;            // stairs: min front-foot gap ahead of the CoM
@@ -95,6 +98,9 @@ Options ParseArgs(int argc, char** argv) {
     else if (a == "--tread-margin") o.tread_margin = std::atof(next());
     else if (a == "--stair-clearance") o.stair_clearance = std::atof(next());
     else if (a == "--no-gating") o.contact_gating = false;
+    else if (a == "--no-contact-check") o.contact_check = false;
+    else if (a == "--no-swing-ff") o.swing_ff = false;
+    else if (a == "--f-max") o.f_max = std::atof(next());
     else if (a == "--gate-lift") o.gate_lift = true;
     else if (a == "--torque-aware") o.torque_aware = true;
     else if (a == "--standoff") o.standoff = std::atof(next());
@@ -234,9 +240,12 @@ class Simulation {
       cfg.mpc.state_weights[0] = opt.stair_roll_weight;
       cfg.mpc.state_weights[1] = opt.stair_pitch_weight;
       cfg.mpc.state_weights[3] = cfg.mpc.state_weights[4] = opt.stair_pos_weight;
+      cfg.mpc.f_min = 0.0;  // crawl gaits unload a leg completely before lifting it
     }
     cfg.stair.tread_margin = opt.tread_margin;
     cfg.stair.clearance = opt.stair_clearance;
+    cfg.contact_check = opt.contact_check;
+    cfg.swing_feedforward = opt.swing_ff;
     cfg.stair.contact_gating = opt.contact_gating;
     cfg.stair.gate_lift = opt.gate_lift;
     cfg.stair.shift_tolerance = opt.shift_tol;
@@ -255,11 +264,26 @@ class Simulation {
       *limit = actuators_->StaticLegLimit(q);
       return true;
     };
-    controller_ = std::make_unique<LocomotionController>(cfg, robot_->Read(), terrain_.get());
+    // f_max: the largest vertical foot force every leg can hold in the standing pose
+    // within its joint torque limits (the hip roll motor binds first on this robot).
+    const RobotState stand = robot_->Read();
+    cfg.mpc.f_max = 1e9;
+    for (int leg = 0; leg < kNumLegs; ++leg) {
+      Mat3 J;
+      Vec3 q;
+      robot_->LegAt(leg, stand.foot_world[leg], &J, &q);
+      const Vec3 limit = actuators_->StaticLegLimit(q);
+      for (int j = 0; j < 3; ++j)
+        if (std::abs(J(2, j)) > 1e-6) cfg.mpc.f_max = std::min(cfg.mpc.f_max, limit(j) / std::abs(J(2, j)));
+    }
+    if (opt.f_max > 0.0) cfg.mpc.f_max = opt.f_max;
+    f_max_ = cfg.mpc.f_max;
+    controller_ = std::make_unique<LocomotionController>(cfg, stand, terrain_.get());
     controller_->SetCommand({0, 0, 0});
     if (const char* path = std::getenv("MPC_LOG")) log_ = std::make_unique<CsvLog>(m_, path);
   }
   ~Simulation() { mj_deleteData(d_); }
+  double f_max() const { return f_max_; }
 
   bool Step() {
     if (tick_ == kStandTicks) {
@@ -306,7 +330,13 @@ class Simulation {
   }
 
   void PrintCourseSummary() const {
-    if (terrain_->flat()) return;
+    if (terrain_->flat()) {
+      if (!opt_.contact_check) return;
+      const auto& late = controller_->late_ticks();
+      std::printf("contact check: stance without ground contact FR %.2f s, FL %.2f s, RR %.2f s, "
+                  "RL %.2f s\n", late[0] * 0.001, late[1] * 0.001, late[2] * 0.001, late[3] * 0.001);
+      return;
+    }
     const double top = terrain_->TopHeight();
     const double edge_first = terrain_->edges().front(), edge_last = terrain_->edges().back();
     int risers_cleared = 0;
@@ -365,6 +395,7 @@ class Simulation {
   mjModel* m_;
   mjData* d_;
   Options opt_;
+  double f_max_ = 0.0;
   std::unique_ptr<MujocoRobot> robot_;
   std::unique_ptr<LocomotionController> controller_;
   std::unique_ptr<Terrain> terrain_;
@@ -579,8 +610,9 @@ int main(int argc, char** argv) {
     mjModel* m = LoadModel(opt.model);
     Simulation sim(m, opt);
     int rc = 0;
-    std::printf("RS06 Convex MPC | gait=%s cmd=(%.2f, %.2f, %.2f) | physics 1000 Hz, MPC 30 Hz\n",
-                opt.gait.c_str(), opt.cmd.vx, opt.cmd.vy, opt.cmd.yaw_rate);
+    std::printf("RS06 Convex MPC | gait=%s cmd=(%.2f, %.2f, %.2f) | physics 1000 Hz, MPC 30 Hz | "
+                "f_max %.0f N\n",
+                opt.gait.c_str(), opt.cmd.vx, opt.cmd.vy, opt.cmd.yaw_rate, sim.f_max());
 #ifdef ROBOST_MPC_WITH_VIEWER
     rc = opt.headless ? RunHeadless(sim, opt.duration) : RunViewer(sim, opt);
 #else

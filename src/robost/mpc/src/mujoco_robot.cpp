@@ -86,20 +86,23 @@ RobotState MujocoRobot::Read() const {
            std::atan2(s.R(1, 0), s.R(0, 0));
 
   s.com = Eigen::Map<const Vec3>(d_->subtree_com + 3 * base_body_);
+  s.pos = Eigen::Map<const Vec3>(d_->qpos + root_qpos_);
   // Free joint: linear velocity in world frame, angular velocity in body frame.
   s.vel_world = Eigen::Map<const Vec3>(d_->qvel + root_dof_);
   s.omega_world = s.R * Eigen::Map<const Vec3>(d_->qvel + root_dof_ + 3);
 
   std::vector<mjtNum> jacp(3 * m_->nv);
+  const Eigen::Map<const Eigen::VectorXd> qvel(d_->qvel, m_->nv);
   for (int leg = 0; leg < kNumLegs; ++leg) {
     s.foot_world[leg] = Eigen::Map<const Vec3>(d_->site_xpos + 3 * site_[leg]);
     mj_jacSite(m_, d_, jacp.data(), nullptr, site_[leg]);
     Eigen::Map<const Eigen::Matrix<double, 3, Eigen::Dynamic, Eigen::RowMajor>> J(jacp.data(), 3,
                                                                                   m_->nv);
-    s.foot_vel_world[leg] = J * Eigen::Map<const Eigen::VectorXd>(d_->qvel, m_->nv);
+    s.foot_vel_world[leg] = J * qvel;
     for (int j = 0; j < 3; ++j) {
       s.J_leg[leg].col(j) = J.col(dof_[leg][j]);
       s.leg_bias[leg](j) = d_->qfrc_bias[dof_[leg][j]];
+      s.qd_leg[leg](j) = d_->qvel[dof_[leg][j]];
     }
     s.J_foot[leg] = J;
   }
@@ -124,6 +127,9 @@ RobotState MujocoRobot::Read() const {
   s.A.resize(m_->nv, m_->nv);
   mj_fullM(m_, d_, s.A.data());
   s.b = Eigen::Map<const Eigen::VectorXd>(d_->qfrc_bias, m_->nv);
+  for (int leg = 0; leg < kNumLegs; ++leg)
+    for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 3; ++j) s.M_leg[leg](i, j) = s.A(dof_[leg][i], dof_[leg][j]);
 
   return s;
 }

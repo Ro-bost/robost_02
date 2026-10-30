@@ -4,11 +4,11 @@
 // "Dynamic Locomotion in the MIT Cheetah 3 Through Convex Model-Predictive
 // Control", IROS 2018.
 //
-// State   x = [Theta(roll, pitch, yaw), p(com), omega(world), p_dot(world)]  (12)
+// State   x = [Theta(roll, pitch, yaw), p(com), omega(world), p_dot(world), g]  (13, Eq. 17)
 // Input   u = [f_1, f_2, f_3, f_4]  ground reaction forces in world frame  (12)
 //
-// Gravity is kept as a constant affine term instead of the paper's extra 13th
-// state; both give the same prediction.
+// x0, x_ref and the state weights hold the 12 physical states; the solver appends
+// the constant gravity state itself.
 #pragma once
 
 #include <array>
@@ -19,13 +19,16 @@
 namespace robost_mpc {
 
 constexpr int kNumLegs = 4;
-constexpr int kStateDim = 12;
+constexpr int kStateDim = 12;  // physical states in x0 / x_ref / state_weights
+constexpr int kModelDim = 13;  // + gravity state of the prediction model
 constexpr int kInputDim = 3 * kNumLegs;
 
 using Vec3 = Eigen::Vector3d;
 using Mat3 = Eigen::Matrix3d;
 using Vec12 = Eigen::Matrix<double, 12, 1>;
 using Mat12 = Eigen::Matrix<double, 12, 12>;
+using Mat13 = Eigen::Matrix<double, kModelDim, kModelDim>;
+using Mat13x12 = Eigen::Matrix<double, kModelDim, kInputDim>;
 using FootArray = std::array<Vec3, kNumLegs>;
 
 struct MpcParams {
@@ -35,8 +38,8 @@ struct MpcParams {
   Mat3 inertia_body = Mat3::Identity();  // body-frame inertia about the CoM
   double gravity = 9.81;
   double mu = 0.6;           // friction coefficient
-  double f_min = 0.0;        // stance-leg normal force bounds [N]
-  double f_max = 300.0;
+  double f_min = 10.0;       // stance-leg normal force bounds [N] (paper Table I: 10 / 666)
+  double f_max = 300.0;      // main.cpp replaces it with what the leg motors can hold
   // Diagonal of L, ordered like x: [roll, pitch, yaw, x, y, z, wx, wy, wz, vx, vy, vz]
   // Same ratios as the MIT Cheetah MPC: height dominates and roll/pitch are
   // weighted lightly, so the body may oscillate as bound/pace/gallop require
@@ -84,12 +87,12 @@ class ConvexMpc {
 
   MpcSolution Solve(const MpcProblem& problem) const;
 
-  // Continuous dynamics x_dot = A_c x + B_c u + g_c (small roll/pitch).
-  static Mat12 ContinuousA(double yaw);
-  Mat12 ContinuousB(double yaw, const FootArray& r_foot) const;
+  // Continuous dynamics x_dot = A_c x + B_c u (Eq. 17, small roll/pitch).
+  static Mat13 ContinuousA(double yaw);
+  Mat13x12 ContinuousB(double yaw, const FootArray& r_foot) const;
 
-  // Exact zero-order-hold discretization of [A_c, B_c, g_c].
-  void Discretize(const Mat12& Ac, const Mat12& Bc, Mat12* Ad, Mat12* Bd, Vec12* gd) const;
+  // Exact zero-order-hold discretization of [A_c, B_c] (Eq. 25).
+  void Discretize(const Mat13& Ac, const Mat13x12& Bc, Mat13* Ad, Mat13x12* Bd) const;
 
   const MpcParams& params() const { return params_; }
 

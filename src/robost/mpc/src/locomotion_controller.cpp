@@ -16,7 +16,8 @@ LocomotionController::LocomotionController(const ControllerConfig& cfg, const Ro
     nominal_foot_[leg] = Rz_T * (initial.foot_world[leg] - initial.com);
     nominal_foot_[leg].z() = 0.0;
     ground_foot_z_ += initial.foot_world[leg].z() / kNumLegs;
-    liftoff_[leg] = initial.foot_world[leg];
+    liftoff_[leg] = landing_[leg] = initial.foot_world[leg];
+    jb_prev_[leg] = initial.R.transpose() * initial.J_leg[leg];
   }
   z_des_ = initial.com.z();
   yaw_des_ = initial.rpy.z();
@@ -49,11 +50,29 @@ Vec12 LocomotionController::Update(long tick, const RobotState& s) {
     segment_pos = position();
   }
 
+  const bool check = ContactCheck();
   std::array<bool, kNumLegs> stance;
+  bool landed = false;  // a foot that should push just reached the ground
   for (int leg = 0; leg < kNumLegs; ++leg) {
     stance[leg] = gait_.Stance(leg, segment_pos);
     if (was_stance_[leg] && !stance[leg]) liftoff_[leg] = s.foot_world[leg];
     was_stance_[leg] = stance[leg];
+    // Debounce: a touchdown bounce or a single noisy sample does not flip the state.
+    const bool raw = s.foot_force[leg] >= cfg_.contact_force;
+    touch_change_[leg] = raw == touching_[leg] ? 0 : touch_change_[leg] + 1;
+    if (touch_change_[leg] >= cfg_.contact_debounce) {
+      touching_[leg] = raw;
+      touch_change_[leg] = 0;
+      landed |= raw && (stance[leg] || early_[leg]);
+    }
+    // Paper Sec. II-D: an early contact switches the leg to stance (ground force control)
+    // at once; it stays there through its scheduled stance. The first half of a swing is
+    // skipped, where the foot is still leaving the ground.
+    if (stance[leg] || !check) {
+      early_[leg] = false;
+    } else if (!early_[leg] && touching_[leg] && gait_.SwingProgress(leg, segment_pos) > 0.5) {
+      early_[leg] = landed = true;
+    }
   }
   if (stairs_) stairs_->AfterTick(stance);
 
@@ -68,13 +87,36 @@ Vec12 LocomotionController::Update(long tick, const RobotState& s) {
   cmd_.yaw_rate = ramp(cmd_.yaw_rate, target_cmd_.yaw_rate, cfg_.max_yaw_acc * dt);
   // The MPC predicts with dt = ticks_per_mpc but is re-solved every
   // ticks_per_solve; forces are held constant between solves.
-  if (tick % cfg_.ticks_per_solve == 0) RunMpc(segment_pos, s);
+  // A foot that lands between solves gets its force right away instead of after
+  // up to ticks_per_solve ms of carrying nothing.
+  if (tick % cfg_.ticks_per_solve == 0 || (check && landed)) RunMpc(tick, segment_pos, s);
 
   Vec12 tau;
+  const Mat3 Rt = s.R.transpose();
   for (int leg = 0; leg < kNumLegs; ++leg) {
     const Mat3& J = s.J_leg[leg];
+    const Mat3 Jb = Rt * J;  // d(body-frame foot) / d(q_leg): the fixed-base leg model
+    const Mat3 Jb_dot = (Jb - jb_prev_[leg]) / dt;
+    jb_prev_[leg] = Jb;
+    const bool in_stance = stance[leg] || early_[leg];
+    const bool late = in_stance && check && !touching_[leg];
     Vec3 tau_leg;
-    if (stance[leg]) {
+    if (!late) reaching_[leg] = false;
+    if (late) {
+      // Stance but the foot is in the air: -J^T f would only swing the light leg, so
+      // hold the foot in xy and keep pushing it down. The xy hold is where the foot was
+      // when it lost contact (or the swing ended), so a foot that still brushes the
+      // ground is not dragged and adds no thrust or braking.
+      ++late_ticks_[leg];
+      if (!reaching_[leg]) anchor_[leg] = s.foot_world[leg];
+      reaching_[leg] = true;
+      Vec3 pos = anchor_[leg];
+      pos.z() = ground_foot_z_ - cfg_.touchdown_depth;
+      const Vec3 vel(0.0, 0.0, -cfg_.reach_speed);
+      const Vec3 force = cfg_.swing_kp.cwiseProduct(pos - s.foot_world[leg]) +
+                         cfg_.swing_kd.cwiseProduct(vel - s.foot_vel_world[leg]);
+      tau_leg = J.transpose() * force + s.leg_bias[leg];
+    } else if (in_stance) {
       // tau = -J_world^T f: the leg pushes the ground with -f. The leg-link
       // gravity/Coriolis term is added because RS06 legs are ~half the mass.
       tau_leg = -J.transpose() * forces_.segment<3>(3 * leg) + s.leg_bias[leg];
@@ -87,28 +129,44 @@ Vec12 LocomotionController::Update(long tick, const RobotState& s) {
       const double p = std::clamp(gait_.SwingProgress(leg, segment_pos), 0.0, 1.0);
       const Vec3 p0 = liftoff_[leg];
       Vec3 pf = Foothold(leg, s);
-      Vec3 pos, vel;
+      Vec3 pos, vel, acc = Vec3::Zero();  // stair swings give no reference acceleration
       if (stairs_) {
         pf = stairs_->Landing(leg, p, pf);
         stairs_->Swing(leg, p0, pf, cfg_.touchdown_depth, p, t_swing, &pos, &vel);
       } else {
         pf.z() -= cfg_.touchdown_depth;
-        LevelSwing(p0, pf, std::max(p0.z(), pf.z()) + cfg_.swing_height, p, t_swing, &pos, &vel);
+        LevelSwing(p0, pf, std::max(p0.z(), pf.z()) + cfg_.swing_height, p, t_swing, &pos, &vel,
+                   &acc);
       }
+      landing_[leg] = pf;
 
-      const Vec3 force = cfg_.swing_kp.cwiseProduct(pos - s.foot_world[leg]) +
-                         cfg_.swing_kd.cwiseProduct(vel - s.foot_vel_world[leg]);
-      tau_leg = J.transpose() * force + s.leg_bias[leg];
+      // Paper eq. (1)-(3): the world-frame trajectory is tracked in the body frame,
+      //   tau = Jb^T [Kp (p_ref - p) + Kd (v_ref - v)] + Jb^T Lambda (a_ref - Jb_dot qd) + C qd + G,
+      // with Lambda = (Jb M^-1 Jb^T)^-1 the leg's operational-space inertia (M includes the
+      // rotor inertia, which dominates for the knee behind its linkage) and Kp = omega^2 Lambda.
+      const Vec3 r_ref = pos - s.pos;
+      const Vec3 p_ref = Rt * r_ref;
+      const Vec3 v_ref = Rt * (vel - s.vel_world - s.omega_world.cross(r_ref));
+      const Vec3 p_b = Rt * (s.foot_world[leg] - s.pos);
+      const Vec3 v_b = Jb * s.qd_leg[leg];
+      const Mat3 lambda = (Jb * s.M_leg[leg].ldlt().solve(Jb.transpose())).inverse();
+      const Vec3 kp = cfg_.swing_omega.cwiseAbs2().cwiseProduct(lambda.diagonal());
+      Vec3 force = kp.cwiseProduct(p_ref - p_b) + cfg_.swing_kd.cwiseProduct(v_ref - v_b);
+      if (cfg_.swing_feedforward) force += lambda * (Rt * acc - Jb_dot * s.qd_leg[leg]);
+      tau_leg = Jb.transpose() * force + s.leg_bias[leg];
     }
     tau.segment<3>(3 * leg) = tau_leg;
   }
   return tau;
 }
 
-void LocomotionController::RunMpc(double segment_pos, const RobotState& s) {
+void LocomotionController::RunMpc(long tick, double segment_pos, const RobotState& s) {
   const MpcParams& p = cfg_.mpc;
   const int k = p.horizon;
-  const double solve_dt = cfg_.ticks_per_solve * cfg_.physics_dt;
+  // References advance by the time since the last solve (extra solves happen on touchdown).
+  const long elapsed = last_solve_tick_ < 0 ? cfg_.ticks_per_solve : tick - last_solve_tick_;
+  last_solve_tick_ = tick;
+  const double solve_dt = elapsed * cfg_.physics_dt;
   const bool is_stand = std::strcmp(gait_.name, "stand") == 0;
 
   MpcProblem prob;
@@ -156,6 +214,17 @@ void LocomotionController::RunMpc(double segment_pos, const RobotState& s) {
     for (int leg = 0; leg < kNumLegs; ++leg)
       prob.contact(leg, n) = gait_.Stance(leg, seg0 + n) ? 1 : 0;
   }
+  // An early-touchdown foot is planned on the ground until its scheduled stance. A
+  // stance foot that is not on the ground cannot push in the first step; the other
+  // legs carry the body until it lands.
+  const bool check = ContactCheck();
+  std::array<bool, kNumLegs> late{};
+  for (int leg = 0; leg < kNumLegs; ++leg) {
+    if (check && early_[leg])
+      for (int n = 0; n < k && !gait_.Stance(leg, seg0 + n); ++n) prob.contact(leg, n) = 1;
+    late[leg] = check && prob.contact(leg, 0) && !touching_[leg];
+    if (late[leg]) prob.contact(leg, 0) = 0;
+  }
 
   // Lever arms per horizon step: a foot already on the ground stays where it
   // is; a foot that lands inside the horizon is placed at its planned
@@ -164,8 +233,8 @@ void LocomotionController::RunMpc(double segment_pos, const RobotState& s) {
   prob.r_foot_steps.resize(k);
   std::vector<FootArray> foot_plan(k);
   for (int leg = 0; leg < kNumLegs; ++leg) {
-    Vec3 foot = s.foot_world[leg];
-    bool on_ground = gait_.Stance(leg, seg0);
+    Vec3 foot = late[leg] ? landing_[leg] : s.foot_world[leg];  // a late foot lands there
+    bool on_ground = gait_.Stance(leg, seg0) || (check && early_[leg]);
     for (int n = 0; n < k; ++n) {
       const bool st = prob.contact(leg, n);
       if (st && !on_ground) foot = Foothold(leg, s, n * p.dt);
@@ -184,6 +253,10 @@ void LocomotionController::RunMpc(double segment_pos, const RobotState& s) {
 
   last_ = mpc_.Solve(prob);
   if (last_.ok) forces_ = last_.forces;
+}
+
+bool LocomotionController::ContactCheck() const {
+  return cfg_.contact_check && !stairs_ && std::strcmp(gait_.name, "stand") != 0;
 }
 
 // Raibert heuristic with capture-point feedback. `t_ahead` shifts the CoM

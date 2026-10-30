@@ -15,6 +15,7 @@ struct RobotState {
   Vec3 rpy;            // roll, pitch, yaw (ZYX)
   Mat3 R;              // body -> world
   Vec3 com;            // whole-robot CoM, world
+  Vec3 pos;            // base origin, world
   Vec3 omega_world;    // base angular velocity, world
   Vec3 vel_world;      // base linear velocity, world
   FootArray foot_world;
@@ -26,6 +27,8 @@ struct RobotState {
   std::array<double, kNumLegs> foot_force_true{};
   std::array<Mat3, kNumLegs> J_leg;   // d foot_world / d q_leg  (world frame)
   std::array<Vec3, kNumLegs> leg_bias;  // gravity + Coriolis torques of leg joints
+  std::array<Mat3, kNumLegs> M_leg;     // leg-joint block of the mass matrix (incl. rotor armature)
+  std::array<Vec3, kNumLegs> qd_leg;    // leg joint velocities (hip, thigh, calf)
   
   // Full dynamics terms for WBIC (nv = 18)
   Eigen::MatrixXd A;            // Mass matrix (18x18)

@@ -74,8 +74,20 @@ struct ControllerConfig {
   double max_lin_acc = 1.5;     // [m/s^2] command ramp
   double max_yaw_acc = 3.0;     // [rad/s^2]
   StairConfig stair;            // only used when the terrain is not flat
-  Vec3 swing_kp = Vec3(1500, 1500, 1500);  // [N/m]
+  // Flat ground: a scheduled stance leg gets its MPC force only while its foot really
+  // touches the ground. A foot that has not landed (or bounced off) holds its xy and
+  // reaches down instead, and the MPC plans that step without it.
+  bool contact_check = true;
+  double contact_force = 8.0;   // [N] foot normal force that counts as touching
+  int contact_debounce = 3;     // [ticks] a contact change must persist this long
+  double reach_speed = 1.0;     // [m/s] downward foot speed while reaching for the ground
+  // Swing leg (Di Carlo et al. eq. 1-3), body frame. Kp_i = omega_i^2 Lambda_ii keeps each
+  // axis at a constant natural frequency; these omegas give Kp = 1500 N/m in the standing
+  // pose (Lambda = 0.33 / 0.46 / 2.73 kg).
+  Vec3 swing_omega = Vec3(67.4, 57.1, 23.4);  // [rad/s]
   Vec3 swing_kd = Vec3(40, 40, 40);     // [N s/m]
+  bool swing_feedforward = true;        // eq. (2): J^T Lambda (a_ref - J_dot qdot)
+  Vec3 swing_kp = Vec3(1500, 1500, 1500);  // [N/m] world-frame foot hold while reaching
 };
 
 class LocomotionController {
@@ -100,9 +112,12 @@ class LocomotionController {
   int early_touchdowns() const { return stairs_ ? stairs_->early_touchdowns() : 0; }
   // Scheduled stance per leg from the last Update() (debug/logging).
   const std::array<bool, kNumLegs>& stance() const { return was_stance_; }
+  // Flat ground: ticks each leg spent scheduled in stance without ground contact.
+  const std::array<long, kNumLegs>& late_ticks() const { return late_ticks_; }
 
  private:
-  void RunMpc(double segment_pos, const RobotState& s);
+  bool ContactCheck() const;
+  void RunMpc(long tick, double segment_pos, const RobotState& s);
   Vec3 Foothold(int leg, const RobotState& s, double t_ahead = 0.0) const;
 
   ControllerConfig cfg_;
@@ -121,8 +136,17 @@ class LocomotionController {
   double yaw_des_;
 
   Vec12 forces_ = Vec12::Zero();  // held (ZOH) between MPC solves
+  long last_solve_tick_ = -1;
   std::array<bool, kNumLegs> was_stance_{true, true, true, true};
   FootArray liftoff_;
+  FootArray landing_;  // planned touchdown point of each foot (end of its last swing)
+  std::array<bool, kNumLegs> touching_{true, true, true, true};  // debounced foot contact
+  std::array<int, kNumLegs> touch_change_{};  // ticks the raw contact has disagreed with it
+  std::array<long, kNumLegs> late_ticks_{};
+  std::array<bool, kNumLegs> reaching_{};  // stance foot currently reaching for the ground
+  FootArray anchor_;                       // its xy hold while reaching
+  std::array<bool, kNumLegs> early_{};     // swing foot that touched down early: in stance now
+  std::array<Mat3, kNumLegs> jb_prev_;     // body-frame leg Jacobian of the last tick (J_dot)
   MpcSolution last_;
 };
 
