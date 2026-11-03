@@ -60,6 +60,7 @@ class MujocoRobot {
   // DOF / actuator index of joint `part` (hip, thigh, calf) of `leg`.
   int dof(int leg, int part) const { return dof_[leg][part]; }
   int actuator(int leg, int part) const { return act_[leg][part]; }
+  int site(int leg) const { return site_[leg]; }  // foot site
 
  private:
   const mjModel* m_;

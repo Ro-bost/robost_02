@@ -55,6 +55,8 @@ struct Options {
   double shift_tol = 0.035;          // [m] CoM-to-support-centroid distance allowed before a lift
   double thigh_budget = 0.0;         // [N m] thigh torque budget for the MPC force bound (0 = off)
   double stair_pos_weight = 300.0;    // MPC x / y position weight on stairs (CoM over the support)
+  double standup = 0.0;               // [s] > 0: start crouched and rise by joint PD in this time
+  double crouch_deg = 135.0;          // knee angle phi of the crouched start (<= 140 soft limit)
 };
 
 Gait ResolveGait(const std::string& name) {
@@ -111,6 +113,8 @@ Options ParseArgs(int argc, char** argv) {
     else if (a == "--pitch-limit") o.pitch_limit = std::atof(next());
     else if (a == "--height-offset") o.height_offset = o.height_offset_down = std::atof(next());
     else if (a == "--height-offset-down") o.height_offset_down = std::atof(next());
+    else if (a == "--standup") o.standup = std::atof(next());
+    else if (a == "--crouch-deg") o.crouch_deg = std::atof(next());
     else if (a == "--torque-margin") o.torque_margin = std::atof(next());
     else if (a == "--shift-tol") o.shift_tol = std::atof(next());
     else throw std::runtime_error("unknown argument " + a);
@@ -124,6 +128,8 @@ Options ParseArgs(int argc, char** argv) {
   }
   if (!valid) throw std::runtime_error("--gait: stand|trot|flying_trot|bound|pace|pronk|walk|gallop|stair_trot|stair_walk|stair_crawl");
   if (o.headless && o.duration <= 0) o.duration = 10.0;
+  if (o.crouch_deg > -kKneeSoftFoldQ * 180.0 / M_PI + 0.01 || o.crouch_deg < 70.0)
+    throw std::runtime_error("--crouch-deg: 70 .. 140 (knee fold soft limit)");
   return o;
 }
 
@@ -234,6 +240,7 @@ class Simulation {
     double mass = 0.0;
     for (int b = 0; b < m_->nbody; ++b) mass += m_->body_mass[b];
     cfg.mpc.mass = mass;
+    mass_ = mass;
     cfg.mpc.inertia_body = MpcParams::BoxInertia(mass, 0.70, 0.34, 0.28);
     terrain_ = std::make_unique<Terrain>(m_, d_);
     if (!terrain_->flat()) {  // hold the body level sideways and follow the slope
@@ -281,13 +288,88 @@ class Simulation {
     controller_ = std::make_unique<LocomotionController>(cfg, stand, terrain_.get());
     controller_->SetCommand({0, 0, 0});
     if (const char* path = std::getenv("MPC_LOG")) log_ = std::make_unique<CsvLog>(m_, path);
+    // The controller is set up from the standing pose above; a stand-up run then moves the
+    // robot to the crouch and hands over to the controller once it stands.
+    if (opt.standup > 0.0) Crouch();
   }
   ~Simulation() { mj_deleteData(d_); }
   double f_max() const { return f_max_; }
 
+  // --standup start: every knee at crouch_deg, each thigh turned so its foot keeps the
+  // standing x under the body, base lowered until the feet are back on the ground.
+  void Crouch() {
+    int root = -1;
+    for (int j = 0; j < m_->njnt && root < 0; ++j)
+      if (m_->jnt_type[j] == mjJNT_FREE) root = m_->jnt_qposadr[j];
+    auto adr = [this](int leg, int j) { return m_->jnt_qposadr[m_->dof_jntid[robot_->dof(leg, j)]]; };
+    auto foot = [this](int leg) {
+      mj_kinematics(m_, d_);
+      return Vec3(Eigen::Map<const Vec3>(d_->site_xpos + 3 * robot_->site(leg)));
+    };
+    std::array<Vec3, kNumLegs> stand_foot;
+    for (int leg = 0; leg < kNumLegs; ++leg) {
+      stand_foot[leg] = foot(leg);
+      for (int j = 0; j < 3; ++j) q_stand_(3 * leg + j) = d_->qpos[adr(leg, j)];
+    }
+    const double knee = -opt_.crouch_deg * M_PI / 180.0;
+    double lowest = 1e9;
+    for (int leg = 0; leg < kNumLegs; ++leg) {
+      d_->qpos[adr(leg, 2)] = knee;
+      double best = 1e9, best_q = q_stand_(3 * leg + 1);
+      for (double q = q_stand_(3 * leg + 1); q < q_stand_(3 * leg + 1) + 2.0; q += 0.002) {
+        d_->qpos[adr(leg, 1)] = q;
+        const double err = std::abs(foot(leg).x() - stand_foot[leg].x());
+        if (err < best) best = err, best_q = q;
+      }
+      d_->qpos[adr(leg, 1)] = best_q;
+      for (int j = 0; j < 3; ++j) q_crouch_(3 * leg + j) = d_->qpos[adr(leg, j)];
+    }
+    for (int leg = 0; leg < kNumLegs; ++leg)
+      lowest = std::min(lowest, foot(leg).z() - stand_foot[leg].z());
+    d_->qpos[root + 2] -= lowest;
+    mju_zero(d_->qvel, m_->nv);
+    mj_forward(m_, d_);
+    offset_ = std::lround((opt_.standup + kSettle) / m_->opt.timestep);
+    std::printf("stand-up: crouch knee %.0f deg, base z %.3f m -> stand in %.1f s, MPC from %.1f s\n",
+                opt_.crouch_deg, d_->qpos[root + 2], opt_.standup, offset_ * m_->opt.timestep);
+  }
+
+  // Joint PD along a smoothstep from the crouch to the standing pose, with each leg
+  // carrying a quarter of the weight as feedforward (stance convention: -J^T f + bias).
+  Vec12 StandUpTorque(const RobotState& s) const {
+    const double x = std::min(tick_ * m_->opt.timestep / opt_.standup, 1.0);
+    const double blend = x * x * (3.0 - 2.0 * x), rate = 6.0 * x * (1.0 - x) / opt_.standup;
+    const Vec3 weight(0.0, 0.0, mass_ * 9.81 / kNumLegs);
+    Vec12 tau;
+    for (int leg = 0; leg < kNumLegs; ++leg) {
+      const Vec3 ff = -s.J_leg[leg].transpose() * weight + s.leg_bias[leg];
+      for (int j = 0; j < 3; ++j) {
+        const int i = 3 * leg + j, dof = robot_->dof(leg, j);
+        const double q = d_->qpos[m_->jnt_qposadr[m_->dof_jntid[dof]]];
+        const double span = q_stand_(i) - q_crouch_(i);
+        tau(i) = kStandUpKp * (q_crouch_(i) + blend * span - q) +
+                 kStandUpKd * (rate * span - d_->qvel[dof]) + ff(j);
+      }
+    }
+    return tau;
+  }
+
   bool Step() {
-    if (tick_ == kStandTicks) {
-      controller_->SetGait(ResolveGait(opt_.gait), tick_);
+    if (offset_ > 0 && tick_ == offset_) {
+      const auto& st = actuators_->stats();
+      double fold = 1e9, thigh = 0.0, calf = 0.0;
+      for (int leg = 0; leg < kNumLegs; ++leg) {
+        fold = std::min(fold, st[3 * leg + 2].q_min);
+        thigh = std::max(thigh, st[3 * leg + 1].torque_peak);
+        calf = std::max(calf, st[3 * leg + 2].torque_peak);
+      }
+      std::printf("stand-up done: base z %.3f m, max knee fold %.1f deg, motor peak thigh %.1f / "
+                  "calf %.1f N m -> MPC\n",
+                  last_.pos.z(), -fold * 180.0 / M_PI, thigh, calf);
+    }
+    const long ctrl_tick = tick_ - offset_;  // the controller's clock starts after a stand-up
+    if (ctrl_tick == kStandTicks) {
+      controller_->SetGait(ResolveGait(opt_.gait), ctrl_tick);
       controller_->SetCommand(opt_.cmd);
     }
     actuators_->PreStep(d_);  // knee reflected inertia at the current angle
@@ -305,7 +387,7 @@ class Simulation {
         s.foot_force[leg] = fz[leg];
       }
     }
-    const Vec12 tau_cmd = controller_->Update(tick_, s);
+    const Vec12 tau_cmd = ctrl_tick < 0 ? StandUpTorque(s) : controller_->Update(ctrl_tick, s);
     tau_applied_ = actuators_->Apply(d_, tau_cmd);
     if (log_ && tick_ % kLogEvery == 0)
       log_->Write(d_, *controller_, s, tau_cmd, actuators_->limit());
@@ -372,11 +454,30 @@ class Simulation {
                   100.0 * speed / ms.tn_curve.back().first, ms.tn_curve.back().first,
                   100.0 * limited / std::max(1L, ticks));
     }
+    // Knee angle phi = -q: 50 deg stop, 140 deg soft limit, 145 deg stop, dead point 146.66.
+    double q_fold = 1e9;
+    long past = 0, ticks = 0;
+    for (int leg = 0; leg < kNumLegs; ++leg) {
+      const ActuatorStats& st = actuators_->stats()[3 * leg + 2];
+      q_fold = std::min(q_fold, st.q_min);
+      past += st.soft_limit_ticks;
+      ticks += st.ticks;
+    }
+    std::printf("  knee fold: max phi %.1f deg (soft limit %.0f, linkage dead point 146.7), "
+                "past soft limit %.2f%% of ticks\n",
+                -q_fold * 180.0 / M_PI, -kKneeSoftFoldQ * 180.0 / M_PI,
+                100.0 * past / std::max(1L, ticks));
   }
 
   void Print() const {
     const MpcSolution& sol = controller_->last_solution();
     const Vec12& f = controller_->forces();
+    if (offset_ > 0 && tick_ <= offset_) {  // stand-up: joint PD, the MPC has not run yet
+      std::printf("t=%6.2fs stand-up (joint PD) com=(%6.3f %6.3f %5.3f) rpy=(%6.3f %6.3f %6.3f)\n",
+                  d_->time, last_.com.x(), last_.com.y(), last_.com.z(), last_.rpy.x(),
+                  last_.rpy.y(), last_.rpy.z());
+      return;
+    }
     std::printf("t=%6.2fs gait=%-5s com=(%6.3f %6.3f %5.3f) rpy=(%6.3f %6.3f %6.3f) "
                 "vx=%6.3f sum_fz=%6.1fN | QP %s it=%4d %5.2fms\n",
                 d_->time, controller_->gait().name, last_.com.x(), last_.com.y(),
@@ -392,6 +493,11 @@ class Simulation {
  private:
   static constexpr long kStandTicks = 500;  // 0.5 s
   static constexpr long kLogEvery = 33;     // one row per MPC solve
+  static constexpr double kSettle = 0.5;    // [s] stand-up: hold the standing pose, then MPC
+  static constexpr double kStandUpKp = 100.0, kStandUpKd = 3.0;  // [N m/rad], [N m s/rad]
+  long offset_ = 0;                         // ticks of stand-up before the controller starts
+  double mass_ = 0.0;
+  Vec12 q_crouch_ = Vec12::Zero(), q_stand_ = Vec12::Zero();
   mjModel* m_;
   mjData* d_;
   Options opt_;

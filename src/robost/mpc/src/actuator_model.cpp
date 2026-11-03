@@ -136,11 +136,17 @@ Vec12 ActuatorModel::Apply(mjData* d, const Vec12& tau_cmd) {
     const double motor_max = (motoring ? motor.MaxTorque(motor_speed) : motor.peak_torque) * strength_;
     const double lim = std::min(joint_cap_[type] * strength_, r * motor_max);
     limit_(j) = lim;
-    const double cmd = std::isfinite(tau_cmd(j)) ? tau_cmd(j) : 0.0;
+    double cmd = std::isfinite(tau_cmd(j)) ? tau_cmd(j) : 0.0;
+    ActuatorStats& st = stats_[j];
+    const bool past_soft = type == 2 && q < kKneeSoftFoldQ;
+    if (past_soft)  // folding is q decreasing: no command may fold past the wall
+      cmd = std::max(cmd, kKneeWallKp * (kKneeSoftFoldQ - q) - kKneeWallKd * v);
     tau(j) = std::clamp(cmd, -lim, lim);
     d->ctrl[act_[j]] = tau(j);
 
-    ActuatorStats& st = stats_[j];
+    st.q_min = std::min(st.q_min, q);
+    st.q_max = std::max(st.q_max, q);
+    st.soft_limit_ticks += past_soft;
     const double tm = std::abs(tau(j)) / r;
     st.torque_sq_sum += tm * tm;
     st.torque_peak = std::max(st.torque_peak, tm);

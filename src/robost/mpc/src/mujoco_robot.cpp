@@ -1,5 +1,7 @@
 #include "robost_mpc/mujoco_robot.hpp"
 
+#include "robost_mpc/actuator_model.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -65,8 +67,12 @@ bool MujocoRobot::LegAt(int leg, const Vec3& foot_world, Mat3* J, Vec3* q_out) c
     const Vec3 dq = (J3.transpose() * J3 + 1e-4 * Mat3::Identity()).ldlt().solve(J3.transpose() * err);
     for (int j = 0; j < 3; ++j) {
       double q = d->qpos[qadr[j]] + std::clamp(dq(j), -0.2, 0.2);
-      if (m_->jnt_limited[jid[j]])
-        q = std::clamp(q, m_->jnt_range[2 * jid[j]], m_->jnt_range[2 * jid[j] + 1]);
+      if (m_->jnt_limited[jid[j]]) {
+        // Knee: the fold soft limit, not the hard stop next to the linkage dead point.
+        const double lo = j == 2 ? std::max(m_->jnt_range[2 * jid[j]], kKneeSoftFoldQ)
+                                 : m_->jnt_range[2 * jid[j]];
+        q = std::clamp(q, lo, m_->jnt_range[2 * jid[j] + 1]);
+      }
       d->qpos[qadr[j]] = q;
     }
   }

@@ -10,6 +10,15 @@
 // The knee ratio r(q) = d(motor angle)/d(knee angle) maps motor speed
 // |r| * |qdot| and joint torque |r| * tau_motor, and gives the reflected rotor
 // inertia I_rotor * r(q)^2 that changes with knee angle.
+//
+// Knee fold limit: the four-bar's fold-side dead point (crank and rod in line)
+// is at phi = 146.66 deg (q = -2.5597), only 1.7 deg past the 145 deg hard stop
+// (13.6 deg of crank rotation). Near it r grows fast (2.16 at 140 deg, 4.11 at
+// 145 deg); past it the motor-knee relation flips sign and position feedback
+// runs away. The knee therefore stays inside the 140 deg soft limit (URDF
+// safety_controller, crank 27.6 deg from the dead point): Apply turns folding
+// torque beyond it into a spring-damper wall, the way the motor driver on the
+// robot must, and LegAt plans no foot that needs more fold.
 #pragma once
 
 #include <array>
@@ -22,6 +31,10 @@
 #include "robost_mpc/convex_mpc.hpp"
 
 namespace robost_mpc {
+
+constexpr double kKneeSoftFoldQ = -2.44346;  // [rad] phi 140 deg, URDF soft_lower_limit
+constexpr double kKneeWallKp = 100.0;        // [N m/rad] wall past the soft limit
+constexpr double kKneeWallKd = 2.0;          // [N m s/rad]
 
 struct MotorSpec {
   const char* name;
@@ -49,6 +62,9 @@ struct ActuatorStats {
   double speed_peak = 0.0;     // [rad/s] motor output shaft
   long limited_ticks = 0;      // commanded torque was cut by the envelope
   long ticks = 0;
+  double q_min = 1e9;          // [rad] joint angle extremes (knee: q_min = most folded)
+  double q_max = -1e9;
+  long soft_limit_ticks = 0;   // knee past its fold soft limit
 };
 
 class ActuatorModel {

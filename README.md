@@ -34,6 +34,30 @@ The robot at its initial standing pose beside the complete 18 cm stair course, i
 
 Robot assets are in `assets/robost_hw/`. Terrain dimensions are in `config/courses.json`. The URDF mass, inertia, joint limits and collision geometry are retained.
 
+### Knee four-bar limit
+
+The knee motor drives the calf through a crossed four-bar (ground 200 mm, crank 25.001 mm, rod 192.226 mm, lever 33.5 mm; `urdf_summary.json` `knee_linkage`, ratio table `knee_linkage.csv`). The knee angle phi is 0° with the leg straight and grows as it folds (phi = −q_calf). The crank and rod line up at phi = 146.66°. That is the fold-side dead point, only 1.7° past the 145° hard stop (13.6° of crank rotation). Near it the ratio d(motor)/d(knee) climbs steeply. If the crank goes past it, the motor–knee relation reverses and position feedback runs away.
+
+| phi | Ratio r | Transmission angle | Crank rotation to dead point |
+|---|---:|---:|---:|
+| 50° (extension stop) | 1.78 | 152.9° | 24.8° |
+| 65.5° (stand) | 1.53 | 132.5° | 49.9° |
+| 135° | 1.74 | 61.4° | 37.1° |
+| 140° (soft limit) | 2.16 | 57.8° | 27.6° |
+| 145° (fold stop) | 4.11 | 54.9° | 13.6° |
+
+The linkage is used as built, with these rules:
+
+- **The knee stays at or below the 140° soft limit** (q ≥ −2.44346, the URDF `safety_controller` limit). Ideally the mechanical stop sits near 140° as well.
+- **On hardware, the crank (motor) angle is checked separately from the knee angle.** `knee_linkage.csv` ends at 146°, before the dead point, so a knee angle read through the table stops changing there and cannot show a crank that has gone past it.
+- **The MPC simulator enforces the same limit:**
+  - `ActuatorModel::Apply` replaces folding torque past 140° with a spring-damper wall (`kKneeWallKp`/`kKneeWallKd`).
+  - `MujocoRobot::LegAt` plans no foot that needs more fold.
+  - The actuator summary prints the largest knee fold reached and the share of ticks spent past the soft limit.
+- **A training environment must apply the same range** to match the hardware.
+- **Stand-up from a crouch stays inside the limit.** `rs06_mpc --standup 2 --crouch-deg 135 --gait trot --vx 0.3` starts with every knee at 135°. The robot rises by joint PD with weight feedforward in 2 s, holds for 0.5 s, then hands over to the MPC. `--crouch-deg` accepts 70–140°. At 140° the base is about 0.18 m high, so the robot crouches rather than lying on its belly.
+- **Before changing the linkage, measure the knee range each gait actually uses** (flat trot reaches about 83°). Within the 50–145° range, no tested length set kept both a 1.4–1.6 ratio and a better dead-point margin without worsening the transmission angle.
+
 The approved side section is repeated symmetrically on ascent and descent, with
 nosings at both ends of the landing. At the default 18 cm setting, the landing's
 plain surface is 1.75 m high and its nosing tops are 1.755 m high. The first nosing
