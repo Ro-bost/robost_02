@@ -88,6 +88,14 @@ struct ControllerConfig {
   Vec3 swing_kd = Vec3(40, 40, 40);     // [N s/m]
   bool swing_feedforward = true;        // eq. (2): J^T Lambda (a_ref - J_dot qdot)
   Vec3 swing_kp = Vec3(1500, 1500, 1500);  // [N/m] world-frame foot hold while reaching
+  // Whole-body impulse control (Kim et al. 2019) turns the MPC forces and the swing
+  // references into joint torques with the full multi-body dynamics.
+  bool use_wbic = false;
+  WbicParams wbic;
+  // Leg inverse dynamics (between -J^T f and WBIC): add the leg rows of the full equation of
+  // motion for the base acceleration the MPC forces plan, and in stance the joint
+  // acceleration that keeps the foot still. MPC forces and swing references are unchanged.
+  bool leg_dynamics = false;
 };
 
 class LocomotionController {
@@ -123,7 +131,11 @@ class LocomotionController {
   ControllerConfig cfg_;
   std::unique_ptr<StairPlanner> stairs_;  // null on flat ground
   ConvexMpc mpc_;
-  Wbic wbic_{WbicParams()};
+  Wbic wbic_;
+  // WBIC body references, set at each MPC solve: CoM position (advanced by vel), pitch.
+  Vec3 wbc_pos_ = Vec3::Zero(), wbc_vel_ = Vec3::Zero();
+  double wbc_pitch_ = 0.0;
+  long wbc_tick_ = 0;
   Gait gait_ = Gait::Stand();
   long gait_start_tick_ = 0;
   Command target_cmd_;

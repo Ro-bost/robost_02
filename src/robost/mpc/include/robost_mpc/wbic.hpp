@@ -1,33 +1,69 @@
+// Whole-body impulse control (WBIC).
+//
+// Reference: D. Kim, J. Di Carlo, B. Katz, G. Bledt, S. Kim, "Highly Dynamic Quadruped
+// Locomotion via Whole-Body Impulse Control and Model Predictive Control", 2019.
+//
+// 1. Prioritized tasks (contact, then body orientation, body position, swing feet), each
+//    projected into the null space of those before it, give joint position and velocity
+//    commands (eq. 16, 17, 24) and a configuration acceleration (eq. 18, 21).
+// 2. A QP relaxes the floating-base acceleration and the MPC reaction forces just enough
+//    for the floating-base dynamics to hold with friction-cone forces (eq. 25).
+// 3. Joint torques follow from the full equation of motion (eq. 26), plus the joint PD
+//    that tracks the joint commands.
 #pragma once
 
-#include "robost_mpc/mujoco_robot.hpp"
-#include <Eigen/Dense>
 #include <array>
+#include <vector>
+
+#include <Eigen/Dense>
+
+#include "robost_mpc/mujoco_robot.hpp"
 
 namespace robost_mpc {
 
 struct WbicParams {
-  double friction = 0.6;
-  double f_max = 300.0;
-  
-  double w_f = 10.0;         // Weight for tracking MPC forces
-  double w_base = 1e-4;      // Weight for regularizing base acceleration
-  double w_swing = 5.0;      // Weight for tracking swing foot acceleration
-  double w_reg = 0.1;        // Weight for regularizing joint accelerations
+  // Task gains, Table I: [1/s^2] and [1/s].
+  double kp_body_ori = 100.0, kd_body_ori = 10.0;
+  double kp_body_pos = 100.0, kd_body_pos = 10.0;
+  double kp_foot = 100.0, kd_foot = 10.0;
+  // The MPC's xy reference is the integrated command and may run well ahead of the body;
+  // the body position task only sees the error up to this distance (as MIT's controller).
+  double max_body_xy_err = 0.02;  // [m]
+  double w_force = 1.0;  // Q1: reaction force relaxation
+  double w_base = 0.1;   // Q2: floating-base acceleration relaxation
+  double mu = 0.6;
+  // Joint PD on the joint commands, per joint type (hip, thigh, calf) [N m/rad], [N m s/rad].
+  // Mini-Cheetah used 3 / 0.3 (hip kd 1) on a 40 kHz joint loop; off here (see main.cpp).
+  Vec3 joint_kp = Vec3::Zero();
+  Vec3 joint_kd = Vec3::Zero();
+};
+
+// A 3-D task x(q): Jacobian over the generalized velocity, and its references.
+struct WbicTask {
+  Eigen::MatrixXd J;               // 3 x nv
+  Vec3 Jdot_qd = Vec3::Zero();     // J_dot qvel
+  Vec3 err = Vec3::Zero();         // x_des - x (orientation: rotation vector, world)
+  Vec3 vel_des = Vec3::Zero(), vel = Vec3::Zero();
+  Vec3 acc_des = Vec3::Zero();
+  double kp = 0.0, kd = 0.0;
+};
+
+struct WbicOutput {
+  Vec12 tau = Vec12::Zero();       // joint torques, controller order (incl. joint PD)
+  Vec12 forces = Vec12::Zero();    // reaction forces after relaxation (world, on the robot)
+  bool qp_ok = true;
 };
 
 class Wbic {
  public:
   explicit Wbic(const WbicParams& params) : params_(params) {}
 
-  // Computes the full body joint torques (size 12)
-  // `mpc_forces`: 12D vector of contact forces desired by MPC
-  // `s`: Current RobotState containing A, b, J_foot, vel_world, etc.
-  // `stance`: Array indicating which legs are in stance
-  // `foot_acc_cmd`: Desired foot accelerations (world frame) for each leg.
-  Vec12 ComputeTorques(const Vec12& mpc_forces, const RobotState& s,
-                       const std::array<bool, kNumLegs>& stance,
-                       const std::array<Vec3, kNumLegs>& foot_acc_cmd) const;
+  // `contact`: feet held on the ground. `f_mpc`: MPC reaction forces (world, on the robot).
+  // `tasks`: in priority order.
+  WbicOutput Compute(const RobotState& s, const std::array<bool, kNumLegs>& contact,
+                     const Vec12& f_mpc, const std::vector<WbicTask>& tasks) const;
+
+  const WbicParams& params() const { return params_; }
 
  private:
   WbicParams params_;

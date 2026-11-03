@@ -1,5 +1,6 @@
 // RS06 Convex MPC in MuJoCo: physics at 1000 Hz, MPC at 30 Hz.
 #include <chrono>
+#include <random>
 #include <cstdio>
 #include <cstdlib>
 #include <algorithm>
@@ -45,6 +46,15 @@ struct Options {
   bool contact_check = true;         // flat: stance force only while the foot touches the ground
   bool swing_ff = true;              // swing-leg feedforward (Di Carlo et al. eq. 2)
   double f_max = 0.0;                // [N] MPC normal force cap (0 = what the motors hold)
+  bool force_stats = false;          // compare MPC ground forces with the simulator's
+  bool wbic = false;                 // whole-body impulse control on the MPC forces
+  bool leg_dyn = false;              // leg inverse dynamics on the MPC forces
+  double wbic_task_kp = 100.0, wbic_task_kd = 10.0;  // all WBIC tasks (paper Table I)
+  // Joint PD on the WBIC joint commands (hip kd x 10/3, as the paper). Off by default: the
+  // paper's 40 kHz joint loop emulated at 1 kHz saturated the motors and destabilized gaits.
+  double wbic_joint_kp = 0.0, wbic_joint_kd = 0.0;
+  int seed = 0;                      // > 0: random push of the base at gait start
+  double wbic_xy_err = 0.02;          // [m] body xy error seen by the WBIC position task
   bool sensed_contact = false;       // contact from motor torques + IMU instead of simulator data
   double noise_scale = 1.0;          // sensor noise multiplier for the estimator
   double standoff = 0.16;            // stairs: min front-foot gap ahead of the CoM
@@ -103,6 +113,15 @@ Options ParseArgs(int argc, char** argv) {
     else if (a == "--no-contact-check") o.contact_check = false;
     else if (a == "--no-swing-ff") o.swing_ff = false;
     else if (a == "--f-max") o.f_max = std::atof(next());
+    else if (a == "--force-stats") o.force_stats = true;
+    else if (a == "--wbic") o.wbic = true;
+    else if (a == "--leg-dyn") o.leg_dyn = true;
+    else if (a == "--wbic-task-kp") o.wbic_task_kp = std::atof(next());
+    else if (a == "--wbic-task-kd") o.wbic_task_kd = std::atof(next());
+    else if (a == "--wbic-joint-kp") o.wbic_joint_kp = std::atof(next());
+    else if (a == "--wbic-joint-kd") o.wbic_joint_kd = std::atof(next());
+    else if (a == "--seed") o.seed = std::atoi(next());
+    else if (a == "--wbic-xy-err") o.wbic_xy_err = std::atof(next());
     else if (a == "--gate-lift") o.gate_lift = true;
     else if (a == "--torque-aware") o.torque_aware = true;
     else if (a == "--standoff") o.standoff = std::atof(next());
@@ -253,6 +272,14 @@ class Simulation {
     cfg.stair.clearance = opt.stair_clearance;
     cfg.contact_check = opt.contact_check;
     cfg.swing_feedforward = opt.swing_ff;
+    cfg.use_wbic = opt.wbic;
+    cfg.leg_dynamics = opt.leg_dyn;
+    cfg.wbic.kp_body_ori = cfg.wbic.kp_body_pos = cfg.wbic.kp_foot = opt.wbic_task_kp;
+    cfg.wbic.kd_body_ori = cfg.wbic.kd_body_pos = cfg.wbic.kd_foot = opt.wbic_task_kd;
+    cfg.wbic.joint_kp = Vec3::Constant(opt.wbic_joint_kp);
+    cfg.wbic.joint_kd = Vec3(opt.wbic_joint_kd * 10.0 / 3.0, opt.wbic_joint_kd, opt.wbic_joint_kd);
+    cfg.wbic.mu = cfg.mpc.mu;
+    cfg.wbic.max_body_xy_err = opt.wbic_xy_err;
     cfg.stair.contact_gating = opt.contact_gating;
     cfg.stair.gate_lift = opt.gate_lift;
     cfg.stair.shift_tolerance = opt.shift_tol;
@@ -288,6 +315,9 @@ class Simulation {
     controller_ = std::make_unique<LocomotionController>(cfg, stand, terrain_.get());
     controller_->SetCommand({0, 0, 0});
     if (const char* path = std::getenv("MPC_LOG")) log_ = std::make_unique<CsvLog>(m_, path);
+    const char* legs[kNumLegs] = {"FR", "FL", "RR", "RL"};
+    for (int leg = 0; leg < kNumLegs; ++leg)
+      foot_body_[leg] = mj_name2id(m_, mjOBJ_BODY, (std::string(legs[leg]) + "_foot").c_str());
     // The controller is set up from the standing pose above; a stand-up run then moves the
     // robot to the crouch and hands over to the controller once it stands.
     if (opt.standup > 0.0) Crouch();
@@ -371,6 +401,12 @@ class Simulation {
     if (ctrl_tick == kStandTicks) {
       controller_->SetGait(ResolveGait(opt_.gait), ctrl_tick);
       controller_->SetCommand(opt_.cmd);
+      if (opt_.seed > 0) {  // a different small push per seed, for repeated trials
+        std::mt19937 rng(opt_.seed);
+        std::normal_distribution<double> lin(0.0, 0.1), ang(0.0, 0.2);  // [m/s], [rad/s]
+        for (int i = 0; i < 3; ++i) d_->qvel[i] += lin(rng);
+        for (int i = 3; i < 6; ++i) d_->qvel[i] += ang(rng);
+      }
     }
     actuators_->PreStep(d_);  // knee reflected inertia at the current angle
     mj_step1(m_, d_);
@@ -392,11 +428,91 @@ class Simulation {
     if (log_ && tick_ % kLogEvery == 0)
       log_->Write(d_, *controller_, s, tau_cmd, actuators_->limit());
     mj_step2(m_, d_);
+    if (opt_.force_stats) AccumulateForces(s);
     ++tick_;
     last_ = s;
     max_x_ = std::max(max_x_, s.com.x());
     max_z_ = std::max(max_z_, s.com.z());
     return s.com.z() > 0.10 && std::abs(s.rpy.x()) < 0.8 && std::abs(s.rpy.y()) < 0.9;
+  }
+
+  // --force-stats: for each stance foot on the ground, the MPC ground force against
+  //   applied: what the applied (motor-limited) torque gives with a massless leg,
+  //            f = -J^-T (tau - bias); differs from the plan only where torque was cut,
+  //   actual:  the contact force the simulator produced (leg inertia, impacts, slip).
+  void AccumulateForces(const RobotState& s) {
+    std::array<Vec3, kNumLegs> actual;
+    actual.fill(Vec3::Zero());
+    for (int i = 0; i < d_->ncon; ++i) {
+      const mjContact& c = d_->contact[i];
+      for (int leg = 0; leg < kNumLegs; ++leg) {
+        const bool first = m_->geom_bodyid[c.geom1] == foot_body_[leg];
+        if (!first && m_->geom_bodyid[c.geom2] != foot_body_[leg]) continue;
+        mjtNum f6[6];
+        mj_contactForce(m_, d_, i, f6);  // contact frame, acting on geom2
+        const Vec3 f = Eigen::Map<const Eigen::Matrix<double, 3, 3, Eigen::RowMajor>>(c.frame)
+                           .transpose() * Vec3(f6[0], f6[1], f6[2]);
+        actual[leg] += first ? Vec3(-f) : f;
+      }
+    }
+    const Vec12& planned = controller_->forces();
+    for (int leg = 0; leg < kNumLegs; ++leg) {
+      const Vec3 plan = planned.segment<3>(3 * leg);
+      stance_ticks_[leg] = controller_->stance()[leg] ? stance_ticks_[leg] + 1 : 0;
+      if (!controller_->stance()[leg] || plan.z() < 1.0 || actual[leg].z() < 1.0) continue;
+      const Vec3 applied = -s.J_leg[leg].transpose().inverse() *
+                           (tau_applied_.segment<3>(3 * leg) - s.leg_bias[leg]);
+      ++fs_.n;
+      fs_.plan += plan;
+      fs_.actual += actual[leg];
+      fs_.plan_sq += plan.cwiseAbs2();
+      fs_.cut_sq += (applied - plan).cwiseAbs2();
+      fs_.dyn_sq += (actual[leg] - applied).cwiseAbs2();
+      fs_.total_sq += (actual[leg] - plan).cwiseAbs2();
+      // Where applied -> actual comes from, through the leg's rows of the equation of motion:
+      // f_actual - f_applied = J^-T (A_leg,leg qdd_leg + A_leg,base qdd_base - passive).
+      const Mat3 JinvT = s.J_leg[leg].transpose().inverse();
+      Vec3 own = Vec3::Zero(), base = Vec3::Zero(), passive = Vec3::Zero();
+      for (int j = 0; j < 3; ++j) {
+        const int r = robot_->dof(leg, j);
+        for (int c = 0; c < m_->nv; ++c) (c < 6 ? base : own)(j) += s.A(r, c) * d_->qacc[c];
+        passive(j) = d_->qfrc_passive[r] + d_->qfrc_applied[r];
+      }
+      // Only the leg's own block counts as "own"; the other legs' columns of A are zero.
+      fs_.own_sq += (JinvT * own).cwiseAbs2();
+      fs_.base_sq += (JinvT * base).cwiseAbs2();
+      fs_.passive_sq += (JinvT * passive).cwiseAbs2();
+      // The same split after the touchdown impact (first 30 ms of stance) has passed.
+      if (stance_ticks_[leg] > 30) {
+        ++fs_.n_late;
+        fs_.plan_sq_late += plan.cwiseAbs2();
+        fs_.dyn_sq_late += (actual[leg] - applied).cwiseAbs2();
+      }
+    }
+  }
+
+  void PrintForceSummary() const {
+    if (!opt_.force_stats || fs_.n == 0) return;
+    const double n = static_cast<double>(fs_.n);
+    auto rms = [n](const Vec3& sq) { return Vec3((sq / n).cwiseSqrt()); };
+    auto row = [](const char* name, const Vec3& v) {
+      std::printf("  %-34s %7.1f %7.1f %7.1f\n", name, v.x(), v.y(), v.z());
+    };
+    std::printf("ground force in stance (%ld foot-ticks), N:          fx      fy      fz\n", fs_.n);
+    row("planned mean", fs_.plan / n);
+    row("actual mean", fs_.actual / n);
+    row("planned RMS", rms(fs_.plan_sq));
+    row("error plan -> applied (torque cut)", rms(fs_.cut_sq));
+    row("error applied -> actual (dynamics)", rms(fs_.dyn_sq));
+    row("error plan -> actual (total)", rms(fs_.total_sq));
+    row("  from leg's own inertia", rms(fs_.own_sq));
+    row("  from body acceleration coupling", rms(fs_.base_sq));
+    row("  from damping/friction/knee term", rms(fs_.passive_sq));
+    if (fs_.n_late == 0) return;
+    const double m = static_cast<double>(fs_.n_late);
+    std::printf("  after the first 30 ms of stance (%ld foot-ticks):\n", fs_.n_late);
+    row("planned RMS", Vec3((fs_.plan_sq_late / m).cwiseSqrt()));
+    row("error applied -> actual (dynamics)", Vec3((fs_.dyn_sq_late / m).cwiseSqrt()));
   }
 
   // Motor-side load per joint type over the whole run, against the manuals.
@@ -502,6 +618,16 @@ class Simulation {
   mjData* d_;
   Options opt_;
   double f_max_ = 0.0;
+  std::array<int, kNumLegs> foot_body_{};
+  struct {
+    long n = 0;
+    Vec3 plan = Vec3::Zero(), actual = Vec3::Zero(), plan_sq = Vec3::Zero();
+    Vec3 cut_sq = Vec3::Zero(), dyn_sq = Vec3::Zero(), total_sq = Vec3::Zero();
+    Vec3 own_sq = Vec3::Zero(), base_sq = Vec3::Zero(), passive_sq = Vec3::Zero();
+    long n_late = 0;
+    Vec3 plan_sq_late = Vec3::Zero(), dyn_sq_late = Vec3::Zero();
+  } fs_;
+  std::array<long, kNumLegs> stance_ticks_{};
   std::unique_ptr<MujocoRobot> robot_;
   std::unique_ptr<LocomotionController> controller_;
   std::unique_ptr<Terrain> terrain_;
@@ -523,6 +649,7 @@ int RunHeadless(Simulation& sim, double duration) {
       std::printf("FALLEN at t=%.3f s\n", sim.d()->time);
       sim.PrintCourseSummary();
       sim.PrintContactSummary();
+      sim.PrintForceSummary();
       sim.PrintActuatorSummary();
       return 1;
     }
@@ -534,6 +661,7 @@ int RunHeadless(Simulation& sim, double duration) {
               duration / wall);
   sim.PrintCourseSummary();
   sim.PrintContactSummary();
+  sim.PrintForceSummary();
   sim.PrintActuatorSummary();
   return 0;
 }

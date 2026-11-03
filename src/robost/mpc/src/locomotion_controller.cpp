@@ -9,7 +9,7 @@
 namespace robost_mpc {
 LocomotionController::LocomotionController(const ControllerConfig& cfg, const RobotState& initial,
                                            const Terrain* terrain)
-    : cfg_(cfg), mpc_(cfg.mpc) {
+    : cfg_(cfg), mpc_(cfg.mpc), wbic_(cfg.wbic) {
   const Mat3 Rz_T = RotZ(initial.rpy.z()).transpose();
   ground_foot_z_ = 0.0;
   for (int leg = 0; leg < kNumLegs; ++leg) {
@@ -93,6 +93,21 @@ Vec12 LocomotionController::Update(long tick, const RobotState& s) {
 
   Vec12 tau;
   const Mat3 Rt = s.R.transpose();
+  // Body acceleration of the MPC's single rigid body under the held forces (base origin
+  // taken at the CoM): a = sum f / m + g, I w_dot = sum r x f - w x I w (world frame).
+  Vec3 f_sum = Vec3::Zero(), moment = Vec3::Zero();
+  for (int leg = 0; leg < kNumLegs; ++leg) {
+    const Vec3 f = forces_.segment<3>(3 * leg);
+    f_sum += f;
+    moment += (s.foot_world[leg] - s.com).cross(f);
+  }
+  const Mat3 I_world = s.R * cfg_.mpc.inertia_body * Rt;
+  const Vec3 body_acc = f_sum / cfg_.mpc.mass - Vec3(0.0, 0.0, cfg_.mpc.gravity);
+  const Vec3 body_ang_acc =
+      I_world.ldlt().solve(moment - s.omega_world.cross(I_world * s.omega_world));
+  // Foot references of the legs not held on the ground, for WBIC.
+  std::array<bool, kNumLegs> contact{};
+  FootArray ref_pos, ref_vel, ref_acc;
   for (int leg = 0; leg < kNumLegs; ++leg) {
     const Mat3& J = s.J_leg[leg];
     const Mat3 Jb = Rt * J;  // d(body-frame foot) / d(q_leg): the fixed-base leg model
@@ -116,13 +131,17 @@ Vec12 LocomotionController::Update(long tick, const RobotState& s) {
       const Vec3 force = cfg_.swing_kp.cwiseProduct(pos - s.foot_world[leg]) +
                          cfg_.swing_kd.cwiseProduct(vel - s.foot_vel_world[leg]);
       tau_leg = J.transpose() * force + s.leg_bias[leg];
+      ref_pos[leg] = pos;
+      ref_vel[leg] = vel;
+      ref_acc[leg] = Vec3::Zero();
     } else if (in_stance) {
+      contact[leg] = true;
       // tau = -J_world^T f: the leg pushes the ground with -f. The leg-link
       // gravity/Coriolis term is added because RS06 legs are ~half the mass.
       tau_leg = -J.transpose() * forces_.segment<3>(3 * leg) + s.leg_bias[leg];
       if (stairs_) tau_leg += J.transpose() * stairs_->ContactSeeking(leg, s);
     } else {
-      // Swing: smoothstep in xy; z rises to the apex and comes back down, both
+      // Swing: Bezier in xy; z rises to the apex and comes back down, both
       // halves with zero end velocity so the foot lands softly instead of
       // arriving at the sine's peak downward speed.
       const double t_swing = (gait_.segments - gait_.durations[leg]) * cfg_.mpc.dt;
@@ -152,12 +171,88 @@ Vec12 LocomotionController::Update(long tick, const RobotState& s) {
       const Mat3 lambda = (Jb * s.M_leg[leg].ldlt().solve(Jb.transpose())).inverse();
       const Vec3 kp = cfg_.swing_omega.cwiseAbs2().cwiseProduct(lambda.diagonal());
       Vec3 force = kp.cwiseProduct(p_ref - p_b) + cfg_.swing_kd.cwiseProduct(v_ref - v_b);
-      if (cfg_.swing_feedforward) force += lambda * (Rt * acc - Jb_dot * s.qd_leg[leg]);
+      if (cfg_.swing_feedforward) {
+        // a_ref is the body-frame reference acceleration, the second derivative of
+        // Rt r_ref: Rt (r'' - w_dot x r - 2 w x r' + w x (w x r)), with the body's own
+        // acceleration taken from the MPC forces.
+        const Vec3& w = s.omega_world;
+        const Vec3 r_dot = vel - s.vel_world;
+        const Vec3 a_ref = Rt * (acc - body_acc - body_ang_acc.cross(r_ref) -
+                                 2.0 * w.cross(r_dot) + w.cross(w.cross(r_ref)));
+        force += lambda * (a_ref - Jb_dot * s.qd_leg[leg]);
+      }
       tau_leg = Jb.transpose() * force + s.leg_bias[leg];
+      ref_pos[leg] = pos;
+      ref_vel[leg] = vel;
+      ref_acc[leg] = acc;
     }
     tau.segment<3>(3 * leg) = tau_leg;
   }
-  return tau;
+  if (cfg_.leg_dynamics) {
+    Eigen::Matrix<double, 6, 1> a_base;  // generalized: world linear, body angular
+    a_base << body_acc, Rt * body_ang_acc;
+    for (int leg = 0; leg < kNumLegs; ++leg) {
+      // Stance: J_leg qdd_leg = -(J_base a_base + J_dot qd) keeps the foot still. Damped
+      // least squares near the straight-knee singularity.
+      Vec3 qdd_leg = Vec3::Zero();
+      if (contact[leg]) {
+        const Mat3& J = s.J_leg[leg];
+        const Vec3 foot_acc = s.J_foot[leg].leftCols<6>() * a_base + s.foot_acc_bias[leg];
+        qdd_leg = J.transpose() *
+                  (J * J.transpose() + 1e-4 * Mat3::Identity()).ldlt().solve(-foot_acc);
+      }
+      for (int j = 0; j < 3; ++j) {
+        const int v = s.dof[3 * leg + j];
+        tau(3 * leg + j) += s.A.row(v).head<6>().dot(a_base) + s.M_leg[leg].row(j).dot(qdd_leg);
+      }
+    }
+  }
+  if (!cfg_.use_wbic) return tau;
+
+  // WBIC tasks in priority order: body orientation, body position (CoM reference), swing feet.
+  const WbicParams& wp = wbic_.params();
+  const int nv = static_cast<int>(s.A.rows());
+  const double t_ref = (tick - wbc_tick_) * dt;
+  std::vector<WbicTask> tasks;
+  WbicTask ori;
+  ori.J = Eigen::MatrixXd::Zero(3, nv);
+  ori.J.block<3, 3>(0, 3) = s.R;  // world angular velocity = R * body angular velocity
+  const Mat3 R_des =
+      RotZ(yaw_des_ + cmd_.yaw_rate * t_ref) *
+      Eigen::AngleAxisd(wbc_pitch_, Vec3::UnitY()).toRotationMatrix();
+  const Eigen::AngleAxisd ori_err(R_des * Rt);
+  ori.err = ori_err.angle() * ori_err.axis();
+  ori.vel_des = Vec3(0.0, 0.0, cmd_.yaw_rate);
+  ori.vel = s.omega_world;
+  ori.kp = wp.kp_body_ori;
+  ori.kd = wp.kd_body_ori;
+  tasks.push_back(ori);
+  WbicTask pos;
+  pos.J = Eigen::MatrixXd::Zero(3, nv);
+  pos.J.block<3, 3>(0, 0) = Mat3::Identity();
+  pos.err = wbc_pos_ + wbc_vel_ * t_ref - s.com;
+  for (int i = 0; i < 2; ++i)
+    pos.err(i) = std::clamp(pos.err(i), -wp.max_body_xy_err, wp.max_body_xy_err);
+  pos.vel_des = wbc_vel_;
+  pos.vel = s.vel_world;
+  pos.kp = wp.kp_body_pos;
+  pos.kd = wp.kd_body_pos;
+  tasks.push_back(pos);
+  for (int leg = 0; leg < kNumLegs; ++leg) {
+    if (contact[leg]) continue;
+    WbicTask foot;
+    foot.J = s.J_foot[leg];
+    foot.Jdot_qd = s.foot_acc_bias[leg];
+    foot.err = ref_pos[leg] - s.foot_world[leg];
+    foot.vel_des = ref_vel[leg];
+    foot.vel = s.foot_vel_world[leg];
+    foot.acc_des = ref_acc[leg];
+    foot.kp = wp.kp_foot;
+    foot.kd = wp.kd_foot;
+    tasks.push_back(foot);
+  }
+  const WbicOutput w = wbic_.Compute(s, contact, forces_, tasks);
+  return w.qp_ok ? w.tau : tau;
 }
 
 void LocomotionController::RunMpc(long tick, double segment_pos, const RobotState& s) {
@@ -200,8 +295,12 @@ void LocomotionController::RunMpc(long tick, double segment_pos, const RobotStat
   prob.x_ref.resize(kStateDim, k);
   prob.contact.resize(kNumLegs, k);
   const double seg0 = segment_pos + 1e-6;
-  double z_prev, pitch_unused;
-  body_ref(0.0, &z_prev, &pitch_unused);
+  double z_prev, pitch_now;
+  body_ref(0.0, &z_prev, &pitch_now);
+  wbc_pos_ = Vec3(xy_des_.x(), xy_des_.y(), z_prev);
+  wbc_vel_ = v_des;
+  wbc_pitch_ = pitch_now;
+  wbc_tick_ = tick;
   for (int n = 0; n < k; ++n) {
     const double t = (n + 1) * p.dt;
     double z_ref, pitch_ref;

@@ -30,10 +30,14 @@ struct RobotState {
   std::array<Mat3, kNumLegs> M_leg;     // leg-joint block of the mass matrix (incl. rotor armature)
   std::array<Vec3, kNumLegs> qd_leg;    // leg joint velocities (hip, thigh, calf)
   
-  // Full dynamics terms for WBIC (nv = 18)
-  Eigen::MatrixXd A;            // Mass matrix (18x18)
+  // Full dynamics terms for WBIC (nv = 18): A qdd + b = tau + tau_other + J^T f
+  Eigen::MatrixXd A;            // Mass matrix (18x18), incl. rotor armature
   Eigen::VectorXd b;            // Coriolis + gravity (18x1)
+  Eigen::VectorXd tau_other;    // joint damping/friction + the knee's reflected-inertia term
+  Eigen::VectorXd qvel;         // generalized velocity (base: world linear, body angular)
   std::array<Eigen::MatrixXd, kNumLegs> J_foot; // Full Jacobians for each foot (3x18)
+  FootArray foot_acc_bias;      // J_foot_dot qvel (world)
+  std::array<int, 12> dof{};    // generalized-velocity index of each leg joint, controller order
 };
 
 class MujocoRobot {

@@ -1,16 +1,33 @@
 #include "robost_mpc/wbic.hpp"
 
-#include <osqp.h>
-#include <chrono>
-#include <iostream>
 #include <vector>
+
+#include <osqp.h>
 #include <Eigen/Sparse>
 
 namespace robost_mpc {
+namespace {
 
+using Eigen::MatrixXd;
+using Eigen::VectorXd;
 using SpMat = Eigen::SparseMatrix<OSQPFloat, Eigen::ColMajor, OSQPInt>;
 
-namespace {
+// SVD pseudo-inverse; singular values below `tol` times the largest are dropped.
+MatrixXd Pinv(const MatrixXd& M, double tol = 1e-6) {
+  Eigen::JacobiSVD<MatrixXd> svd(M, Eigen::ComputeThinU | Eigen::ComputeThinV);
+  const VectorXd& sv = svd.singularValues();
+  const double cut = sv.size() > 0 ? tol * sv(0) : 0.0;
+  VectorXd inv = VectorXd::Zero(sv.size());
+  for (int i = 0; i < sv.size(); ++i)
+    if (sv(i) > cut) inv(i) = 1.0 / sv(i);
+  return svd.matrixV() * inv.asDiagonal() * svd.matrixU().transpose();
+}
+
+// Dynamically consistent pseudo-inverse, eq. (23): A^-1 J^T (J A^-1 J^T)^+.
+MatrixXd DynPinv(const MatrixXd& J, const MatrixXd& A_inv) {
+  return A_inv * J.transpose() * Pinv(J * A_inv * J.transpose());
+}
+
 OSQPCscMatrix ToOsqp(SpMat& m) {
   m.makeCompressed();
   OSQPCscMatrix out;
@@ -18,142 +35,136 @@ OSQPCscMatrix ToOsqp(SpMat& m) {
                          m.innerIndexPtr(), m.outerIndexPtr());
   return out;
 }
+
 }  // namespace
 
-Vec12 Wbic::ComputeTorques(const Vec12& mpc_forces, const RobotState& s,
-                           const std::array<bool, kNumLegs>& stance,
-                           const std::array<Vec3, kNumLegs>& foot_acc_cmd) const {
-  const int n_var = 30;  // 18 qddot + 12 fr
-  const int n_q = 18;
-  const int n_f = 12;
+WbicOutput Wbic::Compute(const RobotState& s, const std::array<bool, kNumLegs>& contact,
+                         const Vec12& f_mpc, const std::vector<WbicTask>& tasks) const {
+  const int nv = static_cast<int>(s.A.rows());
+  const MatrixXd I = MatrixXd::Identity(nv, nv);
+  const MatrixXd A_inv = s.A.ldlt().solve(I);
 
-  // Cost P (30x30)
-  Eigen::MatrixXd H = Eigen::MatrixXd::Zero(n_var, n_var);
-  // Base acceleration cost
-  H.block(0, 0, 6, 6) = params_.w_base * Eigen::MatrixXd::Identity(6, 6);
-  // Joint acceleration cost
-  H.block(6, 6, 12, 12) = params_.w_reg * Eigen::MatrixXd::Identity(12, 12);
-  
-  // Swing foot tracking cost
-  for (int leg = 0; leg < kNumLegs; ++leg) {
-    if (!stance[leg]) {
-      const Eigen::MatrixXd& J = s.J_foot[leg]; // 3x18
-      H.block(0, 0, 18, 18) += params_.w_swing * J.transpose() * J;
+  std::vector<int> legs;
+  for (int leg = 0; leg < kNumLegs; ++leg)
+    if (contact[leg]) legs.push_back(leg);
+  const int nc = 3 * static_cast<int>(legs.size());
+  MatrixXd Jc(nc, nv);
+  VectorXd Jc_dot_qd(nc), fc_mpc(nc);
+  for (size_t i = 0; i < legs.size(); ++i) {
+    Jc.middleRows(3 * i, 3) = s.J_foot[legs[i]];
+    Jc_dot_qd.segment<3>(3 * i) = s.foot_acc_bias[legs[i]];
+    fc_mpc.segment<3>(3 * i) = f_mpc.segment<3>(3 * legs[i]);
+  }
+
+  // Prioritized tasks. Kinematics (eq. 16, 17) use the SVD pseudo-inverse, accelerations
+  // (eq. 18, 21) the dynamically consistent one; the contact constraint comes first.
+  VectorXd dq = VectorXd::Zero(nv), qd_cmd = VectorXd::Zero(nv), qdd = VectorXd::Zero(nv);
+  MatrixXd N_kin = I, N_dyn = I;
+  if (nc > 0) {
+    N_kin = I - Pinv(Jc) * Jc;
+    const MatrixXd Jc_bar = DynPinv(Jc, A_inv);
+    qdd = Jc_bar * (-Jc_dot_qd);
+    N_dyn = I - Jc_bar * Jc;
+  }
+  for (const WbicTask& t : tasks) {
+    const MatrixXd J_kin = t.J * N_kin;
+    const MatrixXd J_kin_pinv = Pinv(J_kin);
+    dq += J_kin_pinv * (t.err - t.J * dq);
+    qd_cmd += J_kin_pinv * (t.vel_des - t.J * qd_cmd);
+    N_kin = N_kin * (I - J_kin_pinv * J_kin);
+
+    const MatrixXd J_dyn = t.J * N_dyn;
+    const MatrixXd J_dyn_bar = DynPinv(J_dyn, A_inv);
+    const Vec3 acc_cmd = t.acc_des + t.kp * t.err + t.kd * (t.vel_des - t.vel);  // eq. (22)
+    qdd += J_dyn_bar * (acc_cmd - t.Jdot_qd - t.J * qdd);
+    N_dyn = N_dyn * (I - J_dyn_bar * J_dyn);
+  }
+
+  // QP, eq. (25): min dfr^T Q1 dfr + df^T Q2 df subject to the floating-base rows of
+  //   A (qdd + [df; 0]) + b - tau_other = Jc^T (f_mpc + dfr)
+  // and the friction cone on f_mpc + dfr.
+  const VectorXd b = s.b - s.tau_other;
+  const MatrixXd A_f = s.A.topRows(6);
+  const VectorXd base_rhs = -(A_f * qdd + b.head(6));  // A_ff df - Jc_f^T dfr = this + Jc_f^T f
+  WbicOutput out;
+  VectorXd df = VectorXd::Zero(6), dfr = VectorXd::Zero(nc);
+  if (nc == 0) {
+    df = s.A.topLeftCorner(6, 6).ldlt().solve(base_rhs);  // flight: the base just falls
+  } else {
+    const int n_var = 6 + nc, n_con = 6 + 5 * nc / 3;
+    std::vector<Eigen::Triplet<OSQPFloat, OSQPInt>> trip;
+    for (int i = 0; i < 6; ++i) trip.emplace_back(i, i, 2.0 * params_.w_base);
+    for (int i = 0; i < nc; ++i) trip.emplace_back(6 + i, 6 + i, 2.0 * params_.w_force);
+    SpMat P(n_var, n_var);
+    P.setFromTriplets(trip.begin(), trip.end());
+    VectorXd q = VectorXd::Zero(n_var);
+
+    trip.clear();
+    VectorXd lo(n_con), hi(n_con);
+    const MatrixXd Jc_f_T = Jc.leftCols(6).transpose();  // 6 x nc
+    for (int r = 0; r < 6; ++r) {
+      for (int c = 0; c < 6; ++c) trip.emplace_back(r, c, s.A(r, c));
+      for (int c = 0; c < nc; ++c) trip.emplace_back(r, 6 + c, -Jc_f_T(r, c));
     }
-  }
-  
-  // Force tracking cost
-  H.block(18, 18, 12, 12) = params_.w_f * Eigen::MatrixXd::Identity(12, 12);
-  H *= 2.0;  // 1/2 x^T H x
-
-  // Cost q (30x1)
-  Eigen::VectorXd q = Eigen::VectorXd::Zero(n_var);
-  for (int leg = 0; leg < kNumLegs; ++leg) {
-    if (!stance[leg]) {
-      q.segment<18>(0) -= 2.0 * params_.w_swing * s.J_foot[leg].transpose() * foot_acc_cmd[leg];
+    lo.head(6) = hi.head(6) = base_rhs + Jc_f_T * fc_mpc;
+    const double mu = params_.mu;
+    for (int i = 0; i < nc / 3; ++i) {
+      const int row = 6 + 5 * i, col = 6 + 3 * i;
+      const Vec3 f = fc_mpc.segment<3>(3 * i);
+      // fz >= 0, mu fz -+ fx >= 0, mu fz -+ fy >= 0, as bounds on dfr.
+      trip.emplace_back(row, col + 2, 1.0);
+      lo(row) = -f.z();
+      trip.emplace_back(row + 1, col, -1.0); trip.emplace_back(row + 1, col + 2, mu);
+      lo(row + 1) = f.x() - mu * f.z();
+      trip.emplace_back(row + 2, col, 1.0); trip.emplace_back(row + 2, col + 2, mu);
+      lo(row + 2) = -f.x() - mu * f.z();
+      trip.emplace_back(row + 3, col + 1, -1.0); trip.emplace_back(row + 3, col + 2, mu);
+      lo(row + 3) = f.y() - mu * f.z();
+      trip.emplace_back(row + 4, col + 1, 1.0); trip.emplace_back(row + 4, col + 2, mu);
+      lo(row + 4) = -f.y() - mu * f.z();
+      hi.segment<5>(row).setConstant(OSQP_INFTY);
     }
-  }
-  q.segment<12>(18) = -2.0 * params_.w_f * mpc_forces;
+    SpMat Acon(n_con, n_var);
+    Acon.setFromTriplets(trip.begin(), trip.end());
 
-  // OSQP upper triangle
-  std::vector<Eigen::Triplet<OSQPFloat, OSQPInt>> trip;
-  for (int col = 0; col < n_var; ++col) {
-    for (int row = 0; row <= col; ++row) {
-      if (H(row, col) != 0.0) trip.emplace_back(row, col, H(row, col));
-    }
-  }
-  SpMat P_mat(n_var, n_var);
-  P_mat.setFromTriplets(trip.begin(), trip.end());
-
-  // Constraints A_qp
-  // 6 base dynamics + 12 stance constraints + 20 friction cone
-  const int n_con = 6 + 12 + 20;
-  Eigen::MatrixXd A_qp = Eigen::MatrixXd::Zero(n_con, n_var);
-  Eigen::VectorXd lo = Eigen::VectorXd::Constant(n_con, -OSQP_INFTY);
-  Eigen::VectorXd hi = Eigen::VectorXd::Constant(n_con, OSQP_INFTY);
-
-  // 1. Base dynamics
-  A_qp.block(0, 0, 6, 18) = s.A.topRows(6);
-  for (int leg = 0; leg < kNumLegs; ++leg) {
-    A_qp.block(0, 18 + 3 * leg, 6, 3) = -s.J_foot[leg].leftCols(6).transpose();
-  }
-  lo.segment<6>(0) = -s.b.head<6>();
-  hi.segment<6>(0) = -s.b.head<6>();
-
-  // 2. Foot constraints
-  for (int leg = 0; leg < kNumLegs; ++leg) {
-    A_qp.block(6 + 3 * leg, 0, 3, 18) = s.J_foot[leg];
-    if (stance[leg]) {
-      lo.segment<3>(6 + 3 * leg) = foot_acc_cmd[leg];
-      hi.segment<3>(6 + 3 * leg) = foot_acc_cmd[leg];
-    }
-  }
-
-  // 3. Friction cone (5 inequalities per leg)
-  // fx + mu fz >= 0, -fx + mu fz >= 0, fy + mu fz >= 0, -fy + mu fz >= 0, 0 <= fz <= f_max
-  for (int leg = 0; leg < kNumLegs; ++leg) {
-    int row = 18 + 5 * leg;
-    int col = 18 + 3 * leg;
-    A_qp(row, col) = 1.0;     A_qp(row, col + 2) = params_.friction; // fx + mu fz
-    A_qp(row + 1, col) = -1.0; A_qp(row + 1, col + 2) = params_.friction; // -fx + mu fz
-    A_qp(row + 2, col + 1) = 1.0; A_qp(row + 2, col + 2) = params_.friction; // fy + mu fz
-    A_qp(row + 3, col + 1) = -1.0; A_qp(row + 3, col + 2) = params_.friction; // -fy + mu fz
-    A_qp(row + 4, col + 2) = 1.0; // fz
-
-    if (stance[leg]) {
-      for (int i = 0; i < 4; ++i) {
-        lo(row + i) = 0.0;
-        hi(row + i) = OSQP_INFTY;
+    OSQPCscMatrix P_csc = ToOsqp(P), A_csc = ToOsqp(Acon);
+    OSQPSettings settings;
+    osqp_set_default_settings(&settings);
+    settings.verbose = 0;
+    settings.eps_abs = 1e-6;
+    settings.eps_rel = 1e-6;
+    settings.max_iter = 4000;
+    settings.polishing = 1;
+    OSQPSolver* solver = nullptr;
+    out.qp_ok = false;
+    if (osqp_setup(&solver, &P_csc, q.data(), &A_csc, lo.data(), hi.data(), n_con, n_var,
+                   &settings) == 0) {
+      osqp_solve(solver);
+      const auto st = solver->info->status_val;
+      out.qp_ok = st == OSQP_SOLVED || st == OSQP_SOLVED_INACCURATE;
+      if (out.qp_ok) {
+        const Eigen::Map<const VectorXd> z(solver->solution->x, n_var);
+        df = z.head(6);
+        dfr = z.tail(nc);
       }
-      lo(row + 4) = 0.0;
-      hi(row + 4) = params_.f_max;
-    } else {
-      for (int i = 0; i < 5; ++i) {
-        lo(row + i) = 0.0;
-        hi(row + i) = 0.0;
-      }
     }
+    osqp_cleanup(solver);
   }
 
-  trip.clear();
-  for (int col = 0; col < n_var; ++col) {
-    for (int row = 0; row < n_con; ++row) {
-      if (A_qp(row, col) != 0.0) trip.emplace_back(row, col, A_qp(row, col));
-    }
+  // Eq. (26): tau = A qdd + b - Jc^T f, with the relaxed base acceleration and forces.
+  qdd.head(6) += df;
+  const VectorXd fc = fc_mpc + dfr;
+  VectorXd tau_full = s.A * qdd + b;
+  if (nc > 0) tau_full -= Jc.transpose() * fc;
+  for (size_t i = 0; i < legs.size(); ++i) out.forces.segment<3>(3 * legs[i]) = fc.segment<3>(3 * i);
+
+  // Joint PD on q_cmd = q + dq (eq. 24) and qd_cmd.
+  for (int j = 0; j < 12; ++j) {
+    const int v = s.dof[j];
+    out.tau(j) = tau_full(v) + params_.joint_kp(j % 3) * dq(v) +
+                 params_.joint_kd(j % 3) * (qd_cmd(v) - s.qvel(v));
   }
-  SpMat A_sp(n_con, n_var);
-  A_sp.setFromTriplets(trip.begin(), trip.end());
-
-  OSQPCscMatrix P_csc = ToOsqp(P_mat);
-  OSQPCscMatrix A_csc = ToOsqp(A_sp);
-
-  OSQPSolver* solver = nullptr;
-  OSQPSettings settings;
-  osqp_set_default_settings(&settings);
-  settings.verbose = 0;
-  settings.eps_abs = 1e-4;
-  settings.eps_rel = 1e-4;
-  settings.max_iter = 1000;
-  
-  if (osqp_setup(&solver, &P_csc, q.data(), &A_csc, lo.data(), hi.data(), n_con, n_var, &settings) == 0) {
-    osqp_solve(solver);
-  }
-
-  Eigen::VectorXd qddot = Eigen::VectorXd::Zero(n_q);
-  Eigen::VectorXd f_res = Eigen::VectorXd::Zero(n_f);
-  if (solver && (solver->info->status_val == OSQP_SOLVED || solver->info->status_val == OSQP_SOLVED_INACCURATE)) {
-    qddot = Eigen::Map<Eigen::VectorXd>(solver->solution->x, n_q);
-    f_res = Eigen::Map<Eigen::VectorXd>(solver->solution->x + n_q, n_f);
-  }
-
-  if (solver) osqp_cleanup(solver);
-
-  Eigen::VectorXd tau_full = s.A.bottomRows(12) * qddot + s.b.tail(12);
-  for (int leg = 0; leg < kNumLegs; ++leg) {
-    tau_full -= s.J_foot[leg].rightCols(12).transpose() * f_res.segment<3>(3 * leg);
-  }
-
-  return tau_full;
+  return out;
 }
 
 }  // namespace robost_mpc
