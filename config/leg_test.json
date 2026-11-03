@@ -1,0 +1,74 @@
+{
+  "_comment": "Single-leg sim-vs-real test (src/robost/leg_test). Joint order hip, thigh, calf. Angles in URDF joint coordinates [rad].",
+  "leg": "FR",
+  "active": [false, true, true],
+  "fixed_q": [0.0, null, null],
+  "_rate_hz": "Control loop rate. The real loop has one period of delay (state comes back as the reply to a torque frame); the swing law oscillates in sim at 200 Hz with 7.5 ms delay, stays stable at 350 Hz up to 5.5 ms. 500 Hz: this PC's loop takes ~2.1 ms (real_20261102_234131), so 350. Keep sim.action_delay_s = 1 / rate_hz.",
+  "rate_hz": 500,
+  "_duration_s": "swing: ramp 2 s + hand-over 1 s + 3 cycles of 4 s = 15 s; thigh sweep 34 s; knee sweep 30 s; sine test 8 s.",
+  "duration_s": 15.0,
+  "ramp_s": 2.0,
+  "base_rpy_deg": [0.0, 0.0, 0.0],
+  "trajectory": {
+    "_type": "swing: the robot's swing path + swing controller, slowed; sweep: slow triangle for identify.py; sine: joint tracking test.",
+    "type": "swing",
+    "swing": {
+      "_comment": "Robot defaults (ControllerConfig): height 0.05, touchdown_depth 0.01, swing_omega, swing_kd 40. With motor_pd false, kd 20 halves the speed-noise torque but leaves the ~11 Hz swing mode lightly damped (real_20261104_002338). Trot swing lasts 0.165 s; here t_swing is 12x slower. After each swing the foot returns along the ground line in t_return.",
+      "step_length": 0.10,
+      "height": 0.05,
+      "touchdown_depth": 0.01,
+      "t_swing": 2.0,
+      "t_return": 2.0,
+      "blend_s": 1.0,
+      "omega": [67.4, 57.1, 23.4],
+      "kd": [40.0, 40.0, 40.0],
+      "feedforward": true
+    },
+    "sweep": {
+      "_sweep": "Thigh sweep, knee held at the standing angle. Knee sweep was high [0, 0.63179, -1.05], low [0, 0.63179, -1.75].",
+      "high": [0.0, 0.2, -1.147],
+      "low": [0.0, 1.0, -1.147],
+      "speed_rad_s": 0.1
+    },
+    "center": [0.0, 0.63179, -1.4],
+    "amplitude_rad": [0.0, 0.0, 0.35],
+    "frequency_hz": [0.5, 0.5, 0.5],
+    "phase_rad": [0.0, 0.0, 0.0]
+  },
+  "kp": [20.0, 20.0, 20.0],
+  "kd": [0.5, 0.5, 0.5],
+  "gravity_comp": true,
+  "_motor_pd": "true: the PD part (joint PD, or the swing law's J^T Kp J / J^T Kd J diagonal) runs in the motor through the MIT frame's kp / kd, on its own encoder with no CAN delay; the host sends the rest as feedforward torque. false: torque only (kp = kd = 0).",
+  "motor_pd": true,
+  "_pd_abort_nm": "motor_pd only: abort when the motor's own PD torque |kp (q_des - q)| of an active joint exceeds this. The motor applies it between frames, beyond the host torque clip (thigh kp up to ~300 N m/rad in the swing); normal runs stay under ~4.3 N m in sim.",
+  "pd_abort_nm": 10.0,
+  "_velocity_filter_hz": "Low-pass cutoff on the joint speed the controller uses; null = off. Off: in real_20261104_001359 (30 Hz, swing kd 40) the torque chatter grew (thigh 0.73 -> 1.10 N m) with a 12 / 34 Hz ring; in sim the filter cuts the swing law's delay margin from 7 to under 5 ms.",
+  "velocity_filter_hz": null,
+  "torque_limit": [5.0, 3.0, 3.0],
+  "_limit_margin_rad": "Runs abort outside the URDF soft range shrunk by this margin. Knee fold soft limit phi 140 deg (q -2.44346): the four-bar dead point is at 146.66 deg, 1.7 deg past the 145 deg hard stop. run_real checks the knee crank (motor) angle as well, since the knee table ends before the dead point.",
+  "limit_margin_rad": 0.05,
+  "sim": {
+    "physics_hz": 1000,
+    "action_delay_s": 0.002,
+    "_joint_friction": "Coulomb friction [N m] / viscous damping [N m s/rad] of the tested leg, hip/thigh/calf; null = URDF (0.02 / 0.05). Hip: actuator_params.yaml estimate; thigh 0.25 / calf 0.26: measured (identify.py, sweeps real_20261102_231624 / real_20261102_231135).",
+    "joint_friction": [0.10, 0.25, 0.26],
+    "joint_damping": [0.05, 0.05, 0.08]
+  },
+  "real": {
+    "channel": "can0",
+    "_can_timeout": "RS06 manual 3.3.6 / 0x7028: 20000 = 1 s, 0 = off. 2000 = 0.1 s without a frame -> motor resets.",
+    "can_timeout_raw": 2000,
+    "_pipeline": "true: send every motor its frame, then take the replies in any order, matched by device id (one bus round trip per tick). false: one motor at a time, SDK reader (sequential loop took ~2.1 ms for two motors).",
+    "pipeline": true,
+    "_calib_pose": "Knee at its full-extension stop (phi 50 deg); thigh link (thigh axis -> knee axis) perpendicular to the hip motor axis, i.e. straight down.",
+    "calib_pose": [0.0, 0.0, -0.87266],
+    "_mit_range": "MIT frame scaling from the RS06 manual 4.1.2 (+-50 rad/s, +-36 N m); the SDK table.py has 20 / 60 for rs-06.",
+    "mit_range": {"rs-06": {"velocity": 50.0, "torque": 36.0}},
+    "motors": {
+      "_id": "CAN ids in decimal (JSON has no hex): 16 = 0x10, 17 = 0x11, 18 = 0x12. Thigh / calf ids checked with --passive.",
+      "hip":   {"id": 16, "model": "rs-02", "direction": 1, "offset_rad": 0.0},
+      "thigh": {"id": 17, "model": "rs-06", "direction": 1, "offset_rad": 0.98062},
+      "calf":  {"id": 18, "model": "rs-06", "direction": 1, "offset_rad": 5.47071}
+    }
+  }
+}
