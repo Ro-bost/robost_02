@@ -1149,6 +1149,7 @@ int RunReal(const Options& o, const Plan& p, const mjModel* model, const Knee& k
   Motors motors(p, o.channel.empty() ? p.S("channel") : o.channel, tr, rate);
   std::string abort_reason;
   long ticks = 0, overruns = 0;
+  int send_failed = 0;  // consecutive ticks with a dropped command frame
   try {
     motors.Enable();
     // First exchange waits for every reply, so the run starts from a measured state.
@@ -1218,7 +1219,14 @@ int RunReal(const Options& o, const Plan& p, const mjModel* model, const Knee& k
                        Fmt3(tau, 2);
         break;
       }
-      motors.Send(tr.ToMotorFrame(cmd, q, raw.pos));
+      // A full kernel queue means the adapter stopped putting frames on the bus: the motors
+      // keep the last command. 10 ms of that and the run stops.
+      send_failed = motors.Send(tr.ToMotorFrame(cmd, q, raw.pos)) ? 0 : send_failed + 1;
+      if (send_failed >= int(0.01 * rate)) {
+        abort_reason = "t=" + std::to_string(t) + " s: command frames dropped for " +
+                       std::to_string(send_failed) + " ticks (adapter not sending)";
+        break;
+      }
       cmd_prev = cmd;
       t_prev = t;
       work_us.push_back(float((MonoNs() - wake) / 1e3));
