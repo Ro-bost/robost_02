@@ -200,9 +200,21 @@ bool Bus::Receive(can_frame* frame, long timeout_us, int64_t* stamp_ns) {
   }
 }
 
+namespace {
+// Setup / shutdown frames must get out: wait for room in a full queue (until deadline).
+bool SendBlocking(Bus& bus, const can_frame& frame, int64_t deadline) {
+  while (!bus.Send(frame)) {
+    if (RealtimeNs() > deadline) return false;
+    const timespec pause{0, 200000};  // 0.2 ms
+    nanosleep(&pause, nullptr);
+  }
+  return true;
+}
+}  // namespace
+
 bool Request(Bus& bus, const can_frame& frame, uint8_t device, long timeout_us) {
-  if (!bus.Send(frame)) return false;
   const int64_t deadline = RealtimeNs() + int64_t(timeout_us) * 1000;
+  if (!SendBlocking(bus, frame, deadline)) return false;
   can_frame reply;
   for (;;) {
     const long left = long((deadline - RealtimeNs()) / 1000);
@@ -216,8 +228,8 @@ bool Request(Bus& bus, const can_frame& frame, uint8_t device, long timeout_us) 
 }
 
 bool ReadParameter(Bus& bus, uint8_t device, uint16_t index, uint8_t value[4], long timeout_us) {
-  if (!bus.Send(EncodeRead(device, index))) return false;
   const int64_t deadline = RealtimeNs() + int64_t(timeout_us) * 1000;
+  if (!SendBlocking(bus, EncodeRead(device, index), deadline)) return false;
   can_frame reply;
   for (;;) {
     const long left = long((deadline - RealtimeNs()) / 1000);
