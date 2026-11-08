@@ -16,6 +16,7 @@ swing; the plan goes to runs/leg_test/cpp_plan_<ms>ms unless --output is given):
 
   python -m robost.leg_test.export_cpp --swing-s 0.5 --cycles 5 --torque-limit 5 5 5
   python -m robost.leg_test.export_cpp --stages      # the staged set, see STAGES
+  python -m robost.leg_test.export_cpp --stages --torque-only   # motor_pd off: cpp_plan_tq_<ms>ms
 """
 
 from __future__ import annotations
@@ -208,15 +209,24 @@ def main(argv=None):
     parser.add_argument("--torque-limit", type=float, nargs=3, metavar=("HIP", "THIGH", "CALF"))
     parser.add_argument("--target-abort", type=float, help="target_abort_rad [rad]")
     parser.add_argument("--stages", action="store_true", help="export every entry of STAGES")
+    parser.add_argument(
+        "--torque-only",
+        action="store_true",
+        help="motor_pd false: kp = kd = 0 in the MIT frames, the host sends the whole torque",
+    )
     args = parser.parse_args(argv)
     cfg = load_config(args.config)
+    tag = "cpp_plan_"
+    if args.torque_only:
+        cfg["motor_pd"] = False
+        tag = "cpp_plan_tq_"
     if args.stages:
         for swing_s, limit in STAGES:
             staged = with_swing(cfg, swing_s, args.cycles or 5, limit, args.target_abort)
-            export(staged, LOG_DIR / f"cpp_plan_{round(swing_s * 1000)}ms")
+            export(staged, LOG_DIR / f"{tag}{round(swing_s * 1000)}ms")
         return
     staged = with_swing(cfg, args.swing_s, args.cycles, args.torque_limit, args.target_abort)
-    default = "cpp_plan" if args.swing_s is None else f"cpp_plan_{round(args.swing_s * 1000)}ms"
+    default = tag.rstrip("_") if args.swing_s is None else f"{tag}{round(args.swing_s * 1000)}ms"
     export(staged, args.output or LOG_DIR / default)
 
 
