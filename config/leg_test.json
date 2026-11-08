@@ -55,7 +55,7 @@
     "joint_damping": [0.05, 0.05, 0.08]
   },
   "real": {
-    "_channel": "can1 on the Jetson (can0 is its built-in mttcan), can0 on the PC; leg_run --channel overrides every joint (real.motors.<part>.channel per joint).",
+    "_channel": "can1 on the Jetson (can0 is its built-in mttcan), can0 on the PC; leg_run --channel overrides.",
     "channel": "can1",
     "_can_timeout": "RS06 manual 3.3.6 / 0x7028: 20000 = 1 s, 0 = off. 2000 = 0.1 s without a frame -> motor resets.",
     "can_timeout_raw": 2000,
@@ -69,8 +69,7 @@
     "mit_range": {"rs-06": {"velocity": 50.0, "torque": 36.0}},
     "motors": {
       "_id": "CAN ids in decimal (JSON has no hex): 16 = 0x10, 17 = 0x11, 18 = 0x12. Thigh / calf ids, directions and offsets checked with --passive / --calibrate; Recalibrated all three on 2026-11-08 (leg_run --calibrate on the Jetson): thigh / calf moved from 0.98062 / 5.47071 (motor zero changed?).",
-      "_channel": "Optional per motor, default real.channel (leg_run only; run_real uses real.channel). Three motors on one bus at 1 kHz fill it behind a candleLight (each motor's round trip ~0.3 ms): can_bench 1 kHz drops frames with 3 motors, none with 2 (2026-11-08), so the hip has its own adapter. Two gs_usb adapters enumerate as can1 / can2 in plug order: a swap fails at setup (no reply from that id).",
-      "hip":   {"id": 16, "model": "rs-02", "direction": 1, "offset_rad": 5.81091, "channel": "can2"},
+      "hip":   {"id": 16, "model": "rs-02", "direction": 1, "offset_rad": 5.81091},
       "thigh": {"id": 17, "model": "rs-06", "direction": 1, "offset_rad": 4.50769},
       "calf":  {"id": 18, "model": "rs-06", "direction": 1, "offset_rad": 4.61830}
     }
