@@ -68,10 +68,10 @@
     "_mit_range": "MIT frame scaling from the RS06 manual 4.1.2 (+-50 rad/s, +-36 N m); the SDK table.py has 20 / 60 for rs-06.",
     "mit_range": {"rs-06": {"velocity": 50.0, "torque": 36.0}},
     "motors": {
-      "_id": "CAN ids in decimal (JSON has no hex): 16 = 0x10, 17 = 0x11, 18 = 0x12. Thigh / calf ids, directions and offsets checked with --passive / --calibrate; hip direction and offset_rad NOT yet (offset 0.0 is a placeholder): calibrate before the first hip run.",
-      "hip":   {"id": 16, "model": "rs-02", "direction": 1, "offset_rad": 0.0},
-      "thigh": {"id": 17, "model": "rs-06", "direction": 1, "offset_rad": 0.98062},
-      "calf":  {"id": 18, "model": "rs-06", "direction": 1, "offset_rad": 5.47071}
+      "_id": "CAN ids in decimal (JSON has no hex): 16 = 0x10, 17 = 0x11, 18 = 0x12. Thigh / calf ids, directions and offsets checked with --passive / --calibrate; Recalibrated all three on 2026-11-08 (leg_run --calibrate on the Jetson): thigh / calf moved from 0.98062 / 5.47071 (motor zero changed?).",
+      "hip":   {"id": 16, "model": "rs-02", "direction": 1, "offset_rad": 5.81091},
+      "thigh": {"id": 17, "model": "rs-06", "direction": 1, "offset_rad": 4.50769},
+      "calf":  {"id": 18, "model": "rs-06", "direction": 1, "offset_rad": 4.61830}
     }
   }
 }
