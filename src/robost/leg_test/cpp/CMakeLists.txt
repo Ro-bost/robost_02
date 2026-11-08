@@ -20,6 +20,9 @@ target_link_libraries(test_robstride robstride)
 enable_testing()
 add_test(NAME robstride_frames COMMAND test_robstride)
 
+add_executable(motor_params motor_params.cpp)
+target_link_libraries(motor_params robstride)
+
 add_executable(fake_motors fake_motors.cpp)
 target_link_libraries(fake_motors robstride)
 

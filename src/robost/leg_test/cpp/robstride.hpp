@@ -20,6 +20,7 @@ constexpr uint8_t kOperationControl = 1;
 constexpr uint8_t kOperationStatus = 2;
 constexpr uint8_t kEnable = 3;
 constexpr uint8_t kDisable = 4;
+constexpr uint8_t kReadParameter = 17;
 constexpr uint8_t kWriteParameter = 18;
 constexpr uint8_t kFaultReport = 21;
 }  // namespace type
@@ -57,6 +58,7 @@ inline uint32_t MakeId(uint8_t type, uint16_t extra, uint8_t device) {
 can_frame EncodeMit(uint8_t device, const MitCommand& cmd, const Range& range);
 can_frame EncodeEnable(uint8_t device);
 can_frame EncodeDisable(uint8_t device);
+can_frame EncodeRead(uint8_t device, uint16_t index);
 can_frame EncodeWriteInt8(uint8_t device, uint16_t index, int8_t value);
 can_frame EncodeWriteUint32(uint8_t device, uint16_t index, uint32_t value);
 
@@ -93,6 +95,11 @@ class Bus {
 // Blocking request helpers for setup: send, then wait for that motor's reply.
 // Return false on timeout or a fault reply.
 bool Request(Bus& bus, const can_frame& frame, uint8_t device, long timeout_us = 100000);
+
+// Parameter read (type 17): the 4 value bytes of the reply (little endian). False on
+// timeout. Read-only, works with the motor disabled.
+bool ReadParameter(Bus& bus, uint8_t device, uint16_t index, uint8_t value[4],
+                   long timeout_us = 100000);
 
 int64_t RealtimeNs();  // CLOCK_REALTIME, same clock as the receive stamps
 

@@ -75,6 +75,13 @@ can_frame EncodeMit(uint8_t device, const MitCommand& c, const Range& r) {
 can_frame EncodeEnable(uint8_t device) { return Frame(type::kEnable, kHostId, device); }
 can_frame EncodeDisable(uint8_t device) { return Frame(type::kDisable, kHostId, device); }
 
+can_frame EncodeRead(uint8_t device, uint16_t index) {
+  can_frame f = Frame(type::kReadParameter, kHostId, device);
+  f.data[0] = uint8_t(index);
+  f.data[1] = uint8_t(index >> 8);
+  return f;
+}
+
 // Parameter write: index (u16 LE), 0 (u16), value (4 bytes LE).
 can_frame EncodeWriteInt8(uint8_t device, uint16_t index, int8_t value) {
   can_frame f = Frame(type::kWriteParameter, kHostId, device);
@@ -205,6 +212,23 @@ bool Request(Bus& bus, const can_frame& frame, uint8_t device, long timeout_us) 
     if (from != device) continue;
     if (kind == Reply::kFault) return false;
     if (kind == Reply::kStatus) return true;
+  }
+}
+
+bool ReadParameter(Bus& bus, uint8_t device, uint16_t index, uint8_t value[4], long timeout_us) {
+  if (!bus.Send(EncodeRead(device, index))) return false;
+  const int64_t deadline = RealtimeNs() + int64_t(timeout_us) * 1000;
+  can_frame reply;
+  for (;;) {
+    const long left = long((deadline - RealtimeNs()) / 1000);
+    if (left <= 0 || !bus.Receive(&reply, left)) return false;
+    if (!(reply.can_id & CAN_EFF_FLAG)) continue;
+    const uint32_t id = reply.can_id & CAN_EFF_MASK;
+    const uint8_t kind = (id >> 24) & 0x1F, from = (id >> 8) & 0xFF;
+    const uint16_t got = uint16_t(reply.data[0] | reply.data[1] << 8);
+    if (kind != type::kReadParameter || from != device || got != index) continue;
+    std::memcpy(value, reply.data + 4, 4);
+    return true;
   }
 }
 
