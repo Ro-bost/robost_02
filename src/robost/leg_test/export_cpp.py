@@ -10,11 +10,18 @@ loop never solves it). One line per entry, `key value value ...`.
 
 The model is a MuJoCo binary: leg_run must link the same MuJoCo version (3.11.0).
 Only trajectory.type = swing runs in C++; sine / sweep stay in run_real.
+
+Faster swings without editing the config (staged runs towards the robot's 0.165 s trot
+swing; the plan goes to runs/leg_test/cpp_plan_<ms>ms unless --output is given):
+
+  python -m robost.leg_test.export_cpp --swing-s 0.5 --cycles 5 --torque-limit 5 5 5
+  python -m robost.leg_test.export_cpp --stages      # the staged set, see STAGES
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 
 import mujoco
@@ -139,6 +146,35 @@ def plan_lines(cfg: dict, controller: SwingController) -> list[str]:
     return [_line(k, v) for k, v in entries.items()]
 
 
+# Staged swing speeds: (swing = return time [s], torque_limit hip/thigh/calf [N m],
+# pd_abort_nm). Limits about 1.3x the peak torque in sim (real run start pose, 4 ms of
+# delay; at 0.165 s the knee needs ~16-18 N m).
+STAGES = (
+    (1.0, (5.0, 4.0, 4.0), 10.0),
+    (0.5, (5.0, 5.0, 5.0), 10.0),
+    (0.33, (5.0, 8.0, 8.0), 15.0),
+    (0.25, (6.0, 10.0, 12.0), 20.0),
+    (0.165, (8.0, 18.0, 24.0), 20.0),
+)
+
+
+def with_swing(cfg: dict, swing_s=None, cycles=None, torque_limit=None, pd_abort=None) -> dict:
+    """A copy of cfg with the swing / return time, the number of cycles (duration_s =
+    ramp_s + blend_s + cycles x period), the torque limit and pd_abort_nm replaced."""
+    cfg = json.loads(json.dumps(cfg))
+    sw = cfg["trajectory"]["swing"]
+    if swing_s is not None:
+        sw["t_swing"] = sw["t_return"] = float(swing_s)
+    if cycles is not None:
+        period = sw["t_swing"] + sw["t_return"]
+        cfg["duration_s"] = cfg["ramp_s"] + sw["blend_s"] + cycles * period
+    if torque_limit is not None:
+        cfg["torque_limit"] = [float(v) for v in torque_limit]
+    if pd_abort is not None:
+        cfg["pd_abort_nm"] = float(pd_abort)
+    return cfg
+
+
 def export(cfg: dict, output: Path) -> Path:
     if cfg["trajectory"].get("type", "sine") != "swing":
         raise SystemExit("export_cpp: only trajectory.type = swing runs in C++")
@@ -167,9 +203,22 @@ def main(argv=None):
         description=__doc__, formatter_class=argparse.RawTextHelpFormatter
     )
     parser.add_argument("--config", type=Path)
-    parser.add_argument("--output", type=Path, default=LOG_DIR / "cpp_plan")
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--swing-s", type=float, help="swing and return time [s]")
+    parser.add_argument("--cycles", type=int, help="swing cycles (sets duration_s)")
+    parser.add_argument("--torque-limit", type=float, nargs=3, metavar=("HIP", "THIGH", "CALF"))
+    parser.add_argument("--pd-abort", type=float, help="pd_abort_nm [N m]")
+    parser.add_argument("--stages", action="store_true", help="export every entry of STAGES")
     args = parser.parse_args(argv)
-    export(load_config(args.config), args.output)
+    cfg = load_config(args.config)
+    if args.stages:
+        for swing_s, limit, pd_abort in STAGES:
+            staged = with_swing(cfg, swing_s, args.cycles or 5, limit, pd_abort)
+            export(staged, LOG_DIR / f"cpp_plan_{round(swing_s * 1000)}ms")
+        return
+    staged = with_swing(cfg, args.swing_s, args.cycles, args.torque_limit, args.pd_abort)
+    default = "cpp_plan" if args.swing_s is None else f"cpp_plan_{round(args.swing_s * 1000)}ms"
+    export(staged, args.output or LOG_DIR / default)
 
 
 if __name__ == "__main__":
