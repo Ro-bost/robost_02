@@ -12,6 +12,11 @@ jig with the feet free, an e-stop within reach. Only the joints marked in config
 Timing: the motor returns its state only as the reply to a command, so the
 torque computed from one reply goes out with the next frame, one control period
 later. Set sim.action_delay_s to about 1 / rate_hz for the sim to match.
+
+With real.async_exchange the loop no longer waits for the replies: each tick reads
+the replies that arrived since the last one, then sends the new frames. The loop
+period is then bounded by the bus time, not by the round trip, but the state is one
+period older (set sim.action_delay_s to about 2 / rate_hz).
 """
 
 from __future__ import annotations
@@ -71,6 +76,13 @@ class MotorIO:
         if missing:
             raise SystemExit(f"config real.motors: set the CAN id of {', '.join(missing)}")
         self.pipeline = bool(cfg["real"].get("pipeline", False))
+        self.async_exchange = bool(cfg["real"].get("async_exchange", False))
+        # async: abort when a motor has not replied for REPLY_TIMEOUT_S worth of ticks
+        self.stale_limit = max(1, int(np.ceil(REPLY_TIMEOUT_S * cfg["rate_hz"])))
+        self.last_reply = None
+        self.stale = np.zeros(3, int)  # consecutive ticks without a new reply, per joint
+        self.stale_total = np.zeros(3, int)
+        self.polls = 0
         self.tables = table
         self.model = [motors[p]["model"] for p in PARTS]
         self.column_of_id = {int(motors[p]["id"]): i for i, p in enumerate(PARTS) if self.active[i]}
@@ -109,6 +121,8 @@ class MotorIO:
         """Send one MIT frame per active motor; return (pos, vel, tau, temp) x 3.
 
         `frame` rows: position, velocity, kp, kd, torque (Transmission.to_motor_frame)."""
+        if self.async_exchange:
+            return self._exchange_async(frame)
         if self.pipeline:
             return self._exchange_pipelined(frame)
         replies = self.fixed_reply.copy()
@@ -131,39 +145,80 @@ class MotorIO:
         the replies are decoded here with the same scaling."""
         replies = self.fixed_reply.copy()
         self._drain()
+        self._send(frame)
+        waiting = set(self.column_of_id.values())
+        deadline = time.perf_counter() + REPLY_TIMEOUT_S
+        while waiting:
+            msg = self.bus.channel_handler.recv(timeout=max(deadline - time.perf_counter(), 0.0))
+            if msg is None:
+                names = ", ".join(PARTS[i] for i in sorted(waiting))
+                raise RuntimeError(f"no reply from {names} within {REPLY_TIMEOUT_S * 1e3:.0f} ms")
+            decoded = self._decode(msg)
+            if decoded is None or decoded[0] not in waiting:
+                continue  # a late reply to an earlier frame, or another device
+            column, values = decoded
+            waiting.discard(column)
+            replies[:, column] = values
+        return replies
+
+    def _exchange_async(self, frame):
+        """Take the replies that arrived since the last tick (no waiting), then send the
+        new frames. A motor whose reply has not come in keeps its last state; one that
+        stays silent for REPLY_TIMEOUT_S aborts the run. The first call waits for all
+        replies so the loop starts from a measured state."""
+        if self.last_reply is None:
+            self.last_reply = self._exchange_pipelined(frame)
+            return self.last_reply.copy()
+        fresh = set()
+        while (msg := self.bus.channel_handler.recv(timeout=0)) is not None:
+            decoded = self._decode(msg)
+            if decoded is not None:
+                column, values = decoded
+                self.last_reply[:, column] = values  # later replies overwrite earlier ones
+                fresh.add(column)
+        self._send(frame)
+        self.polls += 1
+        for column in self.column_of_id.values():
+            if column in fresh:
+                self.stale[column] = 0
+            else:
+                self.stale[column] += 1
+                self.stale_total[column] += 1
+        if np.any(self.stale > self.stale_limit):
+            names = ", ".join(PARTS[i] for i in np.flatnonzero(self.stale > self.stale_limit))
+            raise RuntimeError(f"no reply from {names} within {REPLY_TIMEOUT_S * 1e3:.0f} ms")
+        return self.last_reply.copy()
+
+    def _send(self, frame):
         for i, part in enumerate(PARTS):
             if self.active[i]:
                 self._write(part, frame[:, i])
-        waiting = dict(self.column_of_id)
-        deadline = time.perf_counter() + REPLY_TIMEOUT_S
-        while waiting:
-            frame = self.bus.channel_handler.recv(timeout=max(deadline - time.perf_counter(), 0.0))
-            if frame is None:
-                names = ", ".join(PARTS[i] for i in waiting.values())
-                raise RuntimeError(f"no reply from {names} within {REPLY_TIMEOUT_S * 1e3:.0f} ms")
-            if not frame.is_extended_id:
-                continue  # type-0 frames of a motor that reconnects
-            kind = (frame.arbitration_id >> 24) & 0x1F
-            extra = (frame.arbitration_id >> 8) & 0xFFFF
-            column = waiting.pop(extra & 0xFF, None)
-            if column is None:
-                continue  # a late reply to an earlier frame, or another device
-            part = PARTS[column]
-            if kind == self.FAULT_REPORT:
-                raise RuntimeError(f"fault frame from {part}: {bytes(frame.data).hex()}")
-            if kind != self.OPERATION_STATUS:
-                raise RuntimeError(f"unexpected frame type {kind} from {part}")
-            if extra & 0x3F00:  # uncalibrated, stall, encoder, temperature, current, voltage
-                print(f"WARNING: {part} status flags 0x{(extra >> 8) & 0x3F:02x}")
-            model = self.model[column]
-            pos, vel, tau, temp = struct.unpack(">HHHH", frame.data)
-            replies[:, column] = (
-                (pos / 0x7FFF - 1.0) * self.tables.MODEL_MIT_POSITION_TABLE[model],
-                (vel / 0x7FFF - 1.0) * self.tables.MODEL_MIT_VELOCITY_TABLE[model],
-                (tau / 0x7FFF - 1.0) * self.tables.MODEL_MIT_TORQUE_TABLE[model],
-                temp * 0.1,
-            )
-        return replies
+
+    def _decode(self, msg):
+        """(column, (pos, vel, tau, temp)) of a status reply from one of our motors; None
+        for anything else. Fault frames raise."""
+        if not msg.is_extended_id:
+            return None  # type-0 frames of a motor that reconnects
+        kind = (msg.arbitration_id >> 24) & 0x1F
+        extra = (msg.arbitration_id >> 8) & 0xFFFF
+        column = self.column_of_id.get(extra & 0xFF)
+        if column is None:
+            return None  # another device
+        part = PARTS[column]
+        if kind == self.FAULT_REPORT:
+            raise RuntimeError(f"fault frame from {part}: {bytes(msg.data).hex()}")
+        if kind != self.OPERATION_STATUS:
+            raise RuntimeError(f"unexpected frame type {kind} from {part}")
+        if extra & 0x3F00:  # uncalibrated, stall, encoder, temperature, current, voltage
+            print(f"WARNING: {part} status flags 0x{(extra >> 8) & 0x3F:02x}")
+        model = self.model[column]
+        pos, vel, tau, temp = struct.unpack(">HHHH", msg.data)
+        return column, (
+            (pos / 0x7FFF - 1.0) * self.tables.MODEL_MIT_POSITION_TABLE[model],
+            (vel / 0x7FFF - 1.0) * self.tables.MODEL_MIT_VELOCITY_TABLE[model],
+            (tau / 0x7FFF - 1.0) * self.tables.MODEL_MIT_TORQUE_TABLE[model],
+            temp * 0.1,
+        )
 
     def _drain(self):
         """Drop replies left in the receive queue (a run cut off between a frame and its
@@ -235,11 +290,20 @@ def print_exchange_time(io, exchange_s):
     if not exchange_s:
         return
     ex = np.array(exchange_s) * 1e3
-    kind = "pipelined" if getattr(io, "pipeline", False) else "sequential"
+    if getattr(io, "async_exchange", False):
+        kind = "async: read arrived replies + send, no waiting"
+    else:
+        kind = "pipelined" if getattr(io, "pipeline", False) else "sequential"
     print(
         f"CAN exchange ({kind}): mean {ex.mean():.2f} ms, p99 {np.percentile(ex, 99):.2f} ms, "
         f"max {ex.max():.2f} ms"
     )
+    if getattr(io, "async_exchange", False) and io.polls:
+        stale = ", ".join(
+            f"{PARTS[c]} {100 * io.stale_total[c] / io.polls:.2f} %"
+            for c in sorted(io.column_of_id.values())
+        )
+        print(f"ticks without a new reply (state reused): {stale}")
 
 
 def run_passive(io, tr: Transmission, seconds: float, calib_q=None, knee_soft=None):

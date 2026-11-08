@@ -60,6 +60,8 @@
     "can_timeout_raw": 2000,
     "_pipeline": "true: send every motor its frame, then take the replies in any order, matched by device id (one bus round trip per tick). false: one motor at a time, SDK reader (sequential loop took ~2.1 ms for two motors).",
     "pipeline": true,
+    "_async_exchange": "true: do not wait for the replies. Each tick reads the replies that arrived since the last tick (a motor without one keeps its last state), then sends the new frames; the loop period is bounded by the bus time instead of the round trip (~1.3 ms for two motors). The state is one period older: set sim.action_delay_s to about 2 / rate_hz.",
+    "async_exchange": false,
     "_calib_pose": "Knee at its full-extension stop (phi 50 deg); thigh link (thigh axis -> knee axis) perpendicular to the hip motor axis, i.e. straight down.",
     "calib_pose": [0.0, 0.0, -0.87266],
     "_mit_range": "MIT frame scaling from the RS06 manual 4.1.2 (+-50 rad/s, +-36 N m); the SDK table.py has 20 / 60 for rs-06.",
