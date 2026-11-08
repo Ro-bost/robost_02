@@ -38,3 +38,40 @@ sudo modprobe vcan && sudo ip link add dev vcan0 type vcan && sudo ip link set v
 $B/fake_motors vcan0 17,18 --delay-us 100 &
 $B/can_bench --bus vcan0=17:rs-06,18:rs-06 --rate 1000 --duration 5
 ```
+
+## leg_run: the swing test at 1 kHz
+
+`run_real`'s swing test (`trajectory.type = swing`) with the loop in C++: Python spends
+~0.4 ms per tick on the controller alone (PC), leg_run ~8 us. Python still builds the
+model and the swing path (IK) once:
+
+```bash
+python -m robost.leg_test.export_cpp           # -> runs/leg_test/cpp_plan/{plan.txt, model.mjb}
+B=src/robost/leg_test/cpp/build; P=runs/leg_test/cpp_plan
+$B/leg_run $P --fake                           # MuJoCo leg; same log as run_sim (compare.py)
+$B/leg_run $P --passive 30                     # zero torque: print angles, check directions
+$B/leg_run $P --calibrate                      # leg held at calib_pose: print offset_rad
+sudo $B/leg_run $P --fifo 80 --cpu 5           # the test; log real_<time>.csv in $P
+```
+
+Options: `--channel can1` (default real.channel), `--duration S`, `--output CSV`.
+Any config change (offsets, gains, rate) needs a new export.
+
+Each tick, as `real.async_exchange`: wake, take the replies that came in since the last
+tick (a motor without one keeps its last state; 20 ms of silence aborts), run the
+controller, send. The state is ~1-2 periods old: `sim.action_delay_s` 0.002 at 1 kHz.
+The same aborts as run_real (safe range, knee crank window, motor PD torque, torque
+saturation); every enabled motor is disabled at the end, also on Ctrl+C or an error.
+
+`--fake` runs the run_sim plant (LegSim) on the C++ controller in the same order; the
+log matches `python -m robost.leg_test.run_sim` to the printed digits.
+
+Needs Eigen (`apt install libeigen3-dev`) and the MuJoCo that exported the model
+(3.11.0): CMake takes `libmujoco.so` from the `mujoco` wheel of the Python it finds,
+or `-DMUJOCO_DIR=...`. On the Jetson, for example:
+
+```bash
+sudo apt install libeigen3-dev
+python3 -m venv ~/mj && ~/mj/bin/pip install mujoco==3.11.0
+cmake -S . -B build -DPython3_EXECUTABLE=$HOME/mj/bin/python && cmake --build build -j
+```

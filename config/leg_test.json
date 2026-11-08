@@ -1,10 +1,10 @@
 {
   "_comment": "Single-leg sim-vs-real test (src/robost/leg_test). Joint order hip, thigh, calf. Angles in URDF joint coordinates [rad].",
   "leg": "FR",
-  "active": [false, true, true],
+  "active": [true, true, true],
   "fixed_q": [0.0, null, null],
-  "_rate_hz": "Control loop rate. The real loop has one period of delay (state comes back as the reply to a torque frame); the swing law oscillates in sim at 200 Hz with 7.5 ms delay, stays stable at 350 Hz up to 5.5 ms. 500 Hz: this PC's loop takes ~2.1 ms (real_20261102_234131), so 350. Keep sim.action_delay_s = 1 / rate_hz.",
-  "rate_hz": 500,
+  "_rate_hz": "Control loop rate. 1000: the C++ loop (cpp/leg_run, after export_cpp) with real.async_exchange; the state is ~2 periods old (sim.action_delay_s 0.002). Python run_real takes ~0.4 ms per tick for the controller alone on the PC: use it at <= 350 Hz (with async_exchange false, sim.action_delay_s = 1 / rate_hz). In sim the swing law (hip active, 1 kHz) stays stable up to 10 ms of delay.",
+  "rate_hz": 1000,
   "_duration_s": "swing: ramp 2 s + hand-over 1 s + 3 cycles of 4 s = 15 s; thigh sweep 34 s; knee sweep 30 s; sine test 8 s.",
   "duration_s": 15.0,
   "ramp_s": 2.0,
@@ -55,19 +55,20 @@
     "joint_damping": [0.05, 0.05, 0.08]
   },
   "real": {
-    "channel": "can0",
+    "_channel": "can1 on the Jetson (can0 is its built-in mttcan), can0 on the PC; leg_run --channel overrides.",
+    "channel": "can1",
     "_can_timeout": "RS06 manual 3.3.6 / 0x7028: 20000 = 1 s, 0 = off. 2000 = 0.1 s without a frame -> motor resets.",
     "can_timeout_raw": 2000,
     "_pipeline": "true: send every motor its frame, then take the replies in any order, matched by device id (one bus round trip per tick). false: one motor at a time, SDK reader (sequential loop took ~2.1 ms for two motors).",
     "pipeline": true,
     "_async_exchange": "true: do not wait for the replies. Each tick reads the replies that arrived since the last tick (a motor without one keeps its last state), then sends the new frames; the loop period is bounded by the bus time instead of the round trip (~1.3 ms for two motors). The state is one period older: set sim.action_delay_s to about 2 / rate_hz.",
-    "async_exchange": false,
+    "async_exchange": true,
     "_calib_pose": "Knee at its full-extension stop (phi 50 deg); thigh link (thigh axis -> knee axis) perpendicular to the hip motor axis, i.e. straight down.",
     "calib_pose": [0.0, 0.0, -0.87266],
     "_mit_range": "MIT frame scaling from the RS06 manual 4.1.2 (+-50 rad/s, +-36 N m); the SDK table.py has 20 / 60 for rs-06.",
     "mit_range": {"rs-06": {"velocity": 50.0, "torque": 36.0}},
     "motors": {
-      "_id": "CAN ids in decimal (JSON has no hex): 16 = 0x10, 17 = 0x11, 18 = 0x12. Thigh / calf ids checked with --passive.",
+      "_id": "CAN ids in decimal (JSON has no hex): 16 = 0x10, 17 = 0x11, 18 = 0x12. Thigh / calf ids, directions and offsets checked with --passive / --calibrate; hip direction and offset_rad NOT yet (offset 0.0 is a placeholder): calibrate before the first hip run.",
       "hip":   {"id": 16, "model": "rs-02", "direction": 1, "offset_rad": 0.0},
       "thigh": {"id": 17, "model": "rs-06", "direction": 1, "offset_rad": 0.98062},
       "calf":  {"id": 18, "model": "rs-06", "direction": 1, "offset_rad": 5.47071}

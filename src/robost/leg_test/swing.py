@@ -11,8 +11,9 @@ Ported from the C++ MPC so the hanging leg runs the same swing as the walking ro
               tau = J^T [Kp (p_ref - p) + Kd (v_ref - v) + Lambda (a_ref - J_dot qd)] + bias
               with Lambda = (J M^-1 J^T)^-1 and Kp = omega^2 diag(Lambda).
 
-The hip is fixed, so the foot moves in the leg's x-z plane and only those two rows are
-controlled. After each swing the foot returns along the ground line (the stance stroke
+With the hip fixed (config active) the foot moves in the leg's x-z plane and only those
+two rows are controlled; with the hip active all three rows are, and the foot is held at
+its standing y. After each swing the foot returns along the ground line (the stance stroke
 seen from the body) and the next swing starts.
 
 motor_pd: the swing law's stiffness and damping, mapped to the joints (J^T Kp J and
@@ -38,7 +39,23 @@ from robost.leg_test.control import (
 from robost.leg_test.leg_model import _Indices, build_model
 from robost.simulation.hardware import get_hardware, update_reflected_inertia
 
-PLANE = [0, 2]  # x, z rows of the foot Jacobian
+PLANE = [0, 2]  # x, z rows of the foot Jacobian (hip fixed)
+SPACE = [0, 1, 2]  # all three rows (hip active)
+# MIT frame gain ranges at the motor (manuals; the SDK table has the same): kp, kd max.
+MIT_GAIN_MAX = {"rs-02": (500.0, 5.0), "rs-06": (5000.0, 100.0)}
+
+
+def foot_rows(cfg: dict) -> list[int]:
+    """Rows of the foot position the swing controls: x, z, plus y when the hip moves."""
+    return SPACE if active_mask(cfg)[0] else PLANE
+
+
+def joint_gain_max(cfg: dict, ratio) -> tuple[np.ndarray, np.ndarray]:
+    """Largest joint kp / kd an MIT frame can carry (motor range times r^2)."""
+    motors = cfg["real"]["motors"]
+    gain = np.array([MIT_GAIN_MAX[motors[p]["model"]] for p in ("hip", "thigh", "calf")])
+    r2 = np.asarray(ratio, dtype=float) ** 2
+    return gain[:, 0] * r2, gain[:, 1] * r2
 
 
 def smooth(s: float):
@@ -99,15 +116,19 @@ class LegKinematics:
         jdot_qd = self.R.T @ (self._jdot[:, dof] @ qd)
         return foot, J, jdot_qd, self._M[np.ix_(dof, dof)].copy(), d.qfrc_bias[dof].copy()
 
-    def ik(self, foot, q_guess, active):
-        """Joint angles of the active joints that put the foot at `foot` in the x-z plane."""
+    def ratio(self, q) -> np.ndarray:
+        """d(motor angle) / d(joint angle) per joint (the knee through its linkage)."""
+        return np.array([1.0, 1.0, float(self.hardware.knee_ratio(q[2]))])
+
+    def ik(self, foot, q_guess, active, rows=PLANE):
+        """Joint angles of the active joints that put the foot at `foot` in the given rows."""
         q = np.array(q_guess, dtype=float)
         for _ in range(50):
             p, J, *_ = self.update(q, np.zeros(3))
-            err = (foot - p)[PLANE]
+            err = (foot - p)[rows]
             if np.linalg.norm(err) < 1e-7:
                 break
-            Ja = J[np.ix_(PLANE, active)]
+            Ja = J[np.ix_(rows, active)]
             q[active] += np.linalg.solve(Ja.T @ Ja + 1e-9 * np.eye(len(active)), Ja.T @ err)
         return q
 
@@ -121,6 +142,7 @@ class SwingPath:
     def __init__(self, cfg: dict, kin: LegKinematics):
         sw = cfg["trajectory"]["swing"]
         self.active = np.flatnonzero(active_mask(cfg))
+        self.rows = foot_rows(cfg)
         stand = stand_pose(cfg)
         foot_stand, *_ = kin.update(stand, np.zeros(3))
         half = np.array([sw["step_length"] / 2, 0.0, 0.0])
@@ -132,7 +154,7 @@ class SwingPath:
         self.times = np.arange(0.0, self.period + 1e-9, 0.005)
         q, table = stand, []
         for t in self.times:
-            q = kin.ik(self.foot(t)[0], q, self.active)
+            q = kin.ik(self.foot(t)[0], q, self.active, self.rows)
             table.append(q)
         self.q_table = np.array(table)
         self.qd_table = np.gradient(self.q_table, self.times, axis=0)
@@ -173,8 +195,9 @@ class SwingController:
         self.path = SwingPath(cfg, self.kin)
         self.joint_pd = JointPd(cfg, gravity)
         self.ramp, self.blend = cfg["ramp_s"], sw["blend_s"]
-        self.omega2 = np.array(sw["omega"])[PLANE] ** 2
-        self.kd = np.array(sw["kd"])[PLANE]
+        self.rows = foot_rows(cfg)
+        self.omega2 = np.array(sw["omega"])[self.rows] ** 2
+        self.kd = np.array(sw["kd"])[self.rows]
         self.feedforward = sw["feedforward"]
         self.active = self.path.active
         self.limit = np.array(cfg["torque_limit"]) * active_mask(cfg)
@@ -213,13 +236,13 @@ class SwingController:
         takes out the motor's part at its own state, and the motor gets `target`, the
         reference `lead` ahead (default: q_des / qd_des), for the time it applies the frame."""
         foot, J, jdot_qd, M, bias = self.kin.update(q, qd)
-        a = self.active
-        Jp = J[np.ix_(PLANE, a)]
+        a, rows = self.active, self.rows
+        Jp = J[np.ix_(rows, a)]
         lam = np.linalg.inv(Jp @ np.linalg.solve(M[np.ix_(a, a)], Jp.T))
         kp = self.omega2 * np.diag(lam)
-        force = kp * (p_ref - foot)[PLANE] + self.kd * (v_ref[PLANE] - Jp @ qd[a])
+        force = kp * (p_ref - foot)[rows] + self.kd * (v_ref[rows] - Jp @ qd[a])
         if self.feedforward:
-            force = force + lam @ (a_ref - jdot_qd)[PLANE]
+            force = force + lam @ (a_ref - jdot_qd)[rows]
         tau = np.zeros(3)
         tau[a] = Jp.T @ force + bias[a]
         if not self.motor_pd:
@@ -227,6 +250,10 @@ class SwingController:
         kp_joint, kd_joint = np.zeros(3), np.zeros(3)
         kp_joint[a] = np.diag(Jp.T @ np.diag(kp) @ Jp)
         kd_joint[a] = np.diag(Jp.T @ np.diag(self.kd) @ Jp)
+        # The motor clips kp / kd to its MIT range (rs-02: kd 5); keep the motor's share
+        # within it, so the rest stays in the host's tau_ff.
+        kp_max, kd_max = joint_gain_max(self.cfg, self.kin.ratio(q))
+        kp_joint, kd_joint = np.minimum(kp_joint, kp_max), np.minimum(kd_joint, kd_max)
         motor_part = kp_joint * (q_des - q) + kd_joint * (qd_des - qd)
         q_target, qd_target = target if target is not None else (q_des, qd_des)
         cmd = Command(np.asarray(q_target), np.asarray(qd_target), tau - motor_part, kp_joint, kd_joint)

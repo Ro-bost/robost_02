@@ -17,6 +17,9 @@ With real.async_exchange the loop no longer waits for the replies: each tick rea
 the replies that arrived since the last one, then sends the new frames. The loop
 period is then bounded by the bus time, not by the round trip, but the state is one
 period older (set sim.action_delay_s to about 2 / rate_hz).
+
+1 kHz: Python spends ~0.4 ms per tick on the controller alone, so the swing test at
+1000 Hz runs in C++ (cpp/leg_run, plan from export_cpp); see cpp/README.md.
 """
 
 from __future__ import annotations

@@ -1,0 +1,176 @@
+"""Export the swing test for the C++ real-time loop (cpp/leg_run).
+
+  python -m robost.leg_test.export_cpp                 # -> runs/leg_test/cpp_plan/
+  python -m robost.leg_test.export_cpp --output DIR
+
+Writes DIR/model.mjb (the fixed-base leg_test MuJoCo model, the calculator for the
+foot kinematics and leg dynamics) and DIR/plan.txt: every config value the loop needs,
+the knee linkage table and the swing path with its joint table (IK done here, so the
+loop never solves it). One line per entry, `key value value ...`.
+
+The model is a MuJoCo binary: leg_run must link the same MuJoCo version (3.11.0).
+Only trajectory.type = swing runs in C++; sine / sweep stay in run_real.
+"""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+import mujoco
+import numpy as np
+
+from robost.leg_test.control import (
+    LIMIT_TOLERANCE,
+    LOG_DIR,
+    PARTS,
+    START_SLACK,
+    active_mask,
+    joint_range,
+    load_config,
+    soft_range,
+    stand_pose,
+    with_fixed,
+)
+from robost.leg_test.leg_model import HOLD_KD, HOLD_KP
+from robost.leg_test.swing import MIT_GAIN_MAX, SwingController
+from robost.leg_test.transmission import Transmission, _knee_table
+from robost.simulation.hardware import JOINT_NAMES, get_hardware
+
+
+def _line(key: str, values) -> str:
+    if isinstance(values, (str, int, float, np.floating, np.integer, bool)):
+        values = [values]
+    out = []
+    for v in np.asarray(values, dtype=object).ravel():
+        if isinstance(v, (bool, np.bool_)):
+            out.append(str(int(v)))
+        elif isinstance(v, str):
+            if not v or any(c.isspace() for c in v):
+                raise ValueError(f"plan value {v!r} for {key} has spaces")
+            out.append(v)
+        else:
+            out.append(repr(float(v)))
+    return f"{key} {' '.join(out)}"
+
+
+def plan_lines(cfg: dict, controller: SwingController) -> list[str]:
+    hw = get_hardware()
+    kin, path = controller.kin, controller.path
+    idx = kin.idx
+    motors = cfg["real"]["motors"]
+    knee_q, knee_motor, knee_ratio = _knee_table()
+    tr = Transmission(motors, joint_range(cfg))
+    leg = idx.leg  # into the 12
+    sw = cfg["trajectory"]["swing"]
+    cutoff = cfg.get("velocity_filter_hz")
+    alpha = 1.0 if not cutoff else 1.0 - np.exp(-2 * np.pi * cutoff / cfg["rate_hz"])
+    entries = {
+        "leg": cfg["leg"],
+        "rate_hz": cfg["rate_hz"],
+        "duration_s": cfg["duration_s"],
+        "ramp_s": cfg["ramp_s"],
+        "blend_s": sw["blend_s"],
+        "active": active_mask(cfg),
+        "fixed_q": with_fixed(cfg, np.zeros(3)),
+        "stand_q": stand_pose(cfg),
+        "rows": controller.rows,
+        "omega2": controller.omega2,
+        "swing_kd": controller.kd,
+        "feedforward": bool(controller.feedforward),
+        "motor_pd": bool(controller.motor_pd),
+        "lead_s": controller.lead,
+        "kp": cfg["kp"],
+        "kd": cfg["kd"],
+        "gravity_comp": bool(cfg["gravity_comp"]),
+        "torque_limit": cfg["torque_limit"],
+        "pd_abort_nm": cfg.get("pd_abort_nm", 10.0),
+        "velocity_alpha": alpha,
+        "limit_margin_rad": cfg["limit_margin_rad"],
+        "start_slack_rad": START_SLACK,
+        "limit_tolerance_rad": LIMIT_TOLERANCE,
+        "soft_range": soft_range(cfg),
+        "hard_range": joint_range(cfg),
+        "calib_q": with_fixed(cfg, cfg["real"]["calib_pose"]),
+        # motors (hip, thigh, calf)
+        "channel": cfg["real"]["channel"],
+        "motor_id": [int(motors[p]["id"]) for p in PARTS],
+        "motor_model": [motors[p]["model"] for p in PARTS],
+        "motor_kp_max": [MIT_GAIN_MAX[motors[p]["model"]][0] for p in PARTS],
+        "motor_kd_max": [MIT_GAIN_MAX[motors[p]["model"]][1] for p in PARTS],
+        "direction": tr.direction,
+        "offset_rad": tr.offset,
+        "center_rel": tr.center_rel,
+        "can_timeout_raw": int(cfg["real"]["can_timeout_raw"] or 0),
+        # knee linkage, ascending q
+        "knee_q": knee_q,
+        "knee_motor_rel": knee_motor,
+        "knee_ratio": knee_ratio,
+        # MuJoCo calculator: indices into the model, fixed base pose
+        "qadr12": idx.qadr,
+        "vadr12": idx.vadr,
+        "act12": idx.act,
+        "leg_index": leg,
+        "stand12": idx.stand,
+        "foot_site": kin.site,
+        "base_R": kin.R,
+        "base_pos": kin.base_pos,
+        "armature": hw.armatures[:3],  # hip, thigh, calf (calf replaced by 0.012 r^2)
+        "knee_rotor_inertia": 0.012,
+        # fake leg (--fake): the run_sim plant
+        "physics_hz": cfg["sim"]["physics_hz"],
+        "action_delay_s": cfg["sim"]["action_delay_s"],
+        "hold_kp": HOLD_KP,
+        "hold_kd": HOLD_KD,
+        "effort_limit": hw.effort_limits[leg],
+        "velocity_limit": hw.velocity_limits[leg],
+        # swing path
+        "p0": path.p0,
+        "pf": path.pf,
+        "z_apex": path.z_apex,
+        "t_swing": path.t_swing,
+        "t_return": path.t_return,
+        "path_times": path.times,
+        "path_q": path.q_table,
+        "path_qd": path.qd_table,
+    }
+    if list(JOINT_NAMES[i] for i in leg) != [f"{cfg['leg']}_{p}_joint" for p in PARTS]:
+        raise RuntimeError("leg joint order mismatch")
+    return [_line(k, v) for k, v in entries.items()]
+
+
+def export(cfg: dict, output: Path) -> Path:
+    if cfg["trajectory"].get("type", "sine") != "swing":
+        raise SystemExit("export_cpp: only trajectory.type = swing runs in C++")
+    from robost.leg_test.leg_model import GravityModel
+
+    uncalibrated = [
+        p
+        for p, on in zip(PARTS, active_mask(cfg))
+        if on and cfg["real"]["motors"][p]["offset_rad"] == 0.0
+    ]
+    if uncalibrated:
+        print(
+            f"WARNING: offset_rad of {', '.join(uncalibrated)} is 0.0 (not calibrated?): run "
+            "leg_run --passive / --calibrate, set real.motors, export again before the test"
+        )
+    controller = SwingController(cfg, GravityModel(cfg))
+    output.mkdir(parents=True, exist_ok=True)
+    mujoco.mj_saveModel(controller.kin.model, str(output / "model.mjb"), None)
+    (output / "plan.txt").write_text("\n".join(plan_lines(cfg, controller)) + "\n")
+    print(f"Saved {output / 'plan.txt'} and {output / 'model.mjb'} (MuJoCo {mujoco.__version__})")
+    return output
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawTextHelpFormatter
+    )
+    parser.add_argument("--config", type=Path)
+    parser.add_argument("--output", type=Path, default=LOG_DIR / "cpp_plan")
+    args = parser.parse_args(argv)
+    export(load_config(args.config), args.output)
+
+
+if __name__ == "__main__":
+    main()
