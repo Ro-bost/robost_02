@@ -12,6 +12,7 @@ __pycache__/
 .ruff_cache/
 /build/
 /src/robost/mpc/build/
+/src/robost/leg_test/cpp/build/
 /dist/
 .venv/
 venv/
