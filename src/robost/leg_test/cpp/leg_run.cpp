@@ -995,6 +995,22 @@ Limits SafeRange(const Plan& p, const Knee& knee, const Vec3& q0) {
   return l;
 }
 
+// With motor_pd the motor pulls towards q_des itself between frames: a target far from the
+// leg means a wrong calibration or a runaway command.
+std::string TargetCheck(const Command& c, const Vec3& q, const std::vector<double>& active,
+                        double limit) {
+  Vec3 far = Vec3::Zero();
+  bool hit = false;
+  for (int j = 0; j < 3; ++j) {
+    far[j] = c.kp[j] > 0 ? std::abs(c.q_des[j] - q[j]) : 0.0;
+    hit |= active[size_t(j)] != 0.0 && far[j] > limit;
+  }
+  if (!hit) return "";
+  char buf[64];
+  std::snprintf(buf, sizeof buf, " rad from the leg > %g", limit);
+  return "the motor's target is " + Fmt3(far, 3) + buf;
+}
+
 std::string RangeCheck(const Limits& l, const Vec3& q) {
   for (int j = 0; j < 3; ++j)
     if (q[j] < l.lo_hi(j, 0) || q[j] > l.lo_hi(j, 1))
@@ -1019,7 +1035,8 @@ int RunFake(const Options& o, const Plan& p, const mjModel* model, const Knee& k
   controller.Start(q);
   const Limits lim = SafeRange(p, knee, q);
   const auto active = p.V("active", 3);
-  const double rate = p.D("rate_hz"), period = 1.0 / rate, pd_abort = p.D("pd_abort_nm");
+  const double rate = p.D("rate_hz"), period = 1.0 / rate;
+  const double target_abort = p.D("target_abort_rad");
   const double duration = o.duration > 0 ? o.duration : p.D("duration_s");
   SaturationGuard guard(p.V3("torque_limit").cwiseProduct(Vec3(active[0], active[1], active[2])),
                         rate);
@@ -1039,11 +1056,8 @@ int RunFake(const Options& o, const Plan& p, const mjModel* model, const Knee& k
     const Vec3 qd_seen = filter(qd);
     const Command cmd = controller(t, q, qd_seen);
     compute_us.push_back(float((MonoNs() - c0) / 1e3));
-    const Vec3 pd = cmd.kp.cwiseProduct(cmd.q_des - q);
-    bool pd_hit = false;
-    for (int j = 0; j < 3; ++j) pd_hit |= active[size_t(j)] != 0.0 && std::abs(pd[j]) > pd_abort;
-    if (pd_hit) {
-      std::printf("t=%.3f s: motor PD torque > %g N m (real run would abort)\n", t, pd_abort);
+    if (const auto why = TargetCheck(cmd, q, active, target_abort); !why.empty()) {
+      std::printf("t=%.3f s: %s (real run would abort)\n", t, why.c_str());
       break;
     }
     const Vec3 tau = cmd.Torque(q, qd_seen);
@@ -1121,7 +1135,7 @@ int RunReal(const Options& o, const Plan& p, const mjModel* model, const Knee& k
   SwingController controller(p, calc, knee);
   const auto active = p.V("active", 3);
   const Vec3 mask(active[0], active[1], active[2]);
-  const double rate = p.D("rate_hz"), pd_abort = p.D("pd_abort_nm");
+  const double rate = p.D("rate_hz"), target_abort = p.D("target_abort_rad");
   const double duration = o.duration > 0 ? o.duration : p.D("duration_s");
   const long max_ticks = std::lround(duration * rate) + 10;
   SaturationGuard guard(p.V3("torque_limit").cwiseProduct(mask), rate);
@@ -1183,11 +1197,7 @@ int RunReal(const Options& o, const Plan& p, const mjModel* model, const Knee& k
       const double crank = tr.RawToRel(raw.pos)[2];
       if (abort_reason.empty() && (crank < lim.crank_lo || crank > lim.crank_hi))
         abort_reason = "knee crank angle " + std::to_string(crank) + " rad outside the window";
-      const Vec3 pd_torque = cmd_prev.kp.cwiseProduct(cmd_prev.q_des - q);
-      for (int j = 0; j < 3 && abort_reason.empty(); ++j)
-        if (active[size_t(j)] != 0.0 && std::abs(pd_torque[j]) > pd_abort)
-          abort_reason = "the motor's own PD torque " + Fmt3(pd_torque, 2) +
-                         " N m > pd_abort_nm (target far from the leg)";
+      if (abort_reason.empty()) abort_reason = TargetCheck(cmd_prev, q, active, target_abort);
       if (!abort_reason.empty()) {
         abort_reason = "t=" + std::to_string(t) + " s: " + abort_reason;
         break;

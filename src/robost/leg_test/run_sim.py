@@ -33,7 +33,7 @@ def run(cfg: dict, output: Path, init_log: dict | None = None) -> Path:
     guard = SaturationGuard(cfg)
     speed_filter = VelocityFilter(cfg)
     active = active_mask(cfg)
-    pd_abort = cfg.get("pd_abort_nm", 10.0)
+    target_abort = cfg.get("target_abort_rad", 0.15)
     period = 1.0 / cfg["rate_hz"]
     log = Log(output)
     try:
@@ -48,8 +48,12 @@ def run(cfg: dict, output: Path, init_log: dict | None = None) -> Path:
             # The controller sees the filtered speed; the log keeps the measured one.
             qd_seen = speed_filter(qd)
             cmd = controller(t, q, qd_seen)
-            if np.any(np.abs(cmd.kp * (cmd.q_des - q))[active] > pd_abort):
-                print(f"t={t:.3f} s: motor PD torque > {pd_abort} N m (real run would abort)")
+            far = np.abs(cmd.q_des - q) * (cmd.kp > 0)
+            if np.any(far[active] > target_abort):
+                print(
+                    f"t={t:.3f} s: motor target {np.round(far, 3)} rad from the leg "
+                    f"> {target_abort} (real run would abort)"
+                )
                 break
             tau = cmd.torque(q, qd_seen)  # with motor_pd: the motor's torque at this instant
             log.write(t, period, cmd.q_des, cmd.qd_des, q, qd, tau, sim.tau_applied)

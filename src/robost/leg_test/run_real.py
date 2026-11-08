@@ -366,10 +366,10 @@ def run_test(cfg: dict, io, tr: Transmission, controller, output: Path):
     # read as a knee inside the range.
     crank_lo_hi = tr.crank_window(lo_hi[2]) if active_mask(cfg)[2] else None
     controller.start(q)
-    # With motor_pd the motor applies kp (q_des - q) itself between frames, past the host's
-    # torque clip; a large one means a target far from the leg, so stop.
+    # With motor_pd the motor pulls towards q_des itself between frames: a target far from
+    # the leg means a wrong calibration or a runaway command, so stop.
     active = active_mask(cfg)
-    pd_abort = cfg.get("pd_abort_nm", 10.0)
+    target_abort = cfg.get("target_abort_rad", 0.15)
     cmd_prev = Command.torque_only(q, np.zeros(3), np.zeros(3))
     guard = SaturationGuard(cfg)
     speed_filter = VelocityFilter(cfg)
@@ -391,11 +391,11 @@ def run_test(cfg: dict, io, tr: Transmission, controller, output: Path):
                     f"{np.round(crank_lo_hi, 3)}"
                 )
                 break
-            pd_torque = cmd_prev.kp * (cmd_prev.q_des - q)
-            if np.any(np.abs(pd_torque)[active] > pd_abort):
+            far = np.abs(cmd_prev.q_des - q) * (cmd_prev.kp > 0)
+            if np.any(far[active] > target_abort):
                 print(
-                    f"ABORT t={t:.3f} s: the motor's own PD torque {np.round(pd_torque, 2)} N m "
-                    f"> {pd_abort} (target far from the leg)"
+                    f"ABORT t={t:.3f} s: the motor's target is {np.round(far, 3)} rad from the "
+                    f"leg > {target_abort} (wrong calibration or runaway target)"
                 )
                 break
             hot = np.abs(raw[1]) > 0.95 * io.vel_limit

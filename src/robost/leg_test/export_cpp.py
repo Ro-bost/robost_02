@@ -91,7 +91,7 @@ def plan_lines(cfg: dict, controller: SwingController) -> list[str]:
         "kd": cfg["kd"],
         "gravity_comp": bool(cfg["gravity_comp"]),
         "torque_limit": cfg["torque_limit"],
-        "pd_abort_nm": cfg.get("pd_abort_nm", 10.0),
+        "target_abort_rad": cfg.get("target_abort_rad", 0.15),
         "velocity_alpha": alpha,
         "limit_margin_rad": cfg["limit_margin_rad"],
         "start_slack_rad": START_SLACK,
@@ -146,21 +146,20 @@ def plan_lines(cfg: dict, controller: SwingController) -> list[str]:
     return [_line(k, v) for k, v in entries.items()]
 
 
-# Staged swing speeds: (swing = return time [s], torque_limit hip/thigh/calf [N m],
-# pd_abort_nm). Limits about 1.3x the peak torque in sim (real run start pose, 4 ms of
+# Staged swing speeds: (swing = return time [s], torque_limit hip/thigh/calf [N m]). Limits about 1.3x the peak torque in sim (real run start pose, 4 ms of
 # delay; at 0.165 s the knee needs ~16-18 N m).
 STAGES = (
-    (1.0, (5.0, 4.0, 4.0), 10.0),
-    (0.5, (5.0, 5.0, 5.0), 10.0),
-    (0.33, (5.0, 8.0, 8.0), 15.0),
-    (0.25, (6.0, 10.0, 12.0), 20.0),
-    (0.165, (8.0, 18.0, 24.0), 20.0),
+    (1.0, (5.0, 4.0, 4.0)),
+    (0.5, (5.0, 5.0, 5.0)),
+    (0.33, (5.0, 8.0, 8.0)),
+    (0.25, (6.0, 10.0, 12.0)),
+    (0.165, (8.0, 18.0, 24.0)),
 )
 
 
-def with_swing(cfg: dict, swing_s=None, cycles=None, torque_limit=None, pd_abort=None) -> dict:
+def with_swing(cfg: dict, swing_s=None, cycles=None, torque_limit=None, target_abort=None) -> dict:
     """A copy of cfg with the swing / return time, the number of cycles (duration_s =
-    ramp_s + blend_s + cycles x period), the torque limit and pd_abort_nm replaced."""
+    ramp_s + blend_s + cycles x period), the torque limit and target_abort_rad replaced."""
     cfg = json.loads(json.dumps(cfg))
     sw = cfg["trajectory"]["swing"]
     if swing_s is not None:
@@ -170,8 +169,8 @@ def with_swing(cfg: dict, swing_s=None, cycles=None, torque_limit=None, pd_abort
         cfg["duration_s"] = cfg["ramp_s"] + sw["blend_s"] + cycles * period
     if torque_limit is not None:
         cfg["torque_limit"] = [float(v) for v in torque_limit]
-    if pd_abort is not None:
-        cfg["pd_abort_nm"] = float(pd_abort)
+    if target_abort is not None:
+        cfg["target_abort_rad"] = float(target_abort)
     return cfg
 
 
@@ -207,16 +206,16 @@ def main(argv=None):
     parser.add_argument("--swing-s", type=float, help="swing and return time [s]")
     parser.add_argument("--cycles", type=int, help="swing cycles (sets duration_s)")
     parser.add_argument("--torque-limit", type=float, nargs=3, metavar=("HIP", "THIGH", "CALF"))
-    parser.add_argument("--pd-abort", type=float, help="pd_abort_nm [N m]")
+    parser.add_argument("--target-abort", type=float, help="target_abort_rad [rad]")
     parser.add_argument("--stages", action="store_true", help="export every entry of STAGES")
     args = parser.parse_args(argv)
     cfg = load_config(args.config)
     if args.stages:
-        for swing_s, limit, pd_abort in STAGES:
-            staged = with_swing(cfg, swing_s, args.cycles or 5, limit, pd_abort)
+        for swing_s, limit in STAGES:
+            staged = with_swing(cfg, swing_s, args.cycles or 5, limit, args.target_abort)
             export(staged, LOG_DIR / f"cpp_plan_{round(swing_s * 1000)}ms")
         return
-    staged = with_swing(cfg, args.swing_s, args.cycles, args.torque_limit, args.pd_abort)
+    staged = with_swing(cfg, args.swing_s, args.cycles, args.torque_limit, args.target_abort)
     default = "cpp_plan" if args.swing_s is None else f"cpp_plan_{round(args.swing_s * 1000)}ms"
     export(staged, args.output or LOG_DIR / default)
 
