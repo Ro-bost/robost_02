@@ -34,6 +34,12 @@ def build_model(cfg: dict) -> mujoco.MjModel:
     quat = np.zeros(4)
     mujoco.mju_euler2Quat(quat, np.radians(cfg["base_rpy_deg"]), "xyz")
     spec.body("base").quat = quat
+    # With the base welded to the world, MuJoCo's parent filter no longer drops base-hip
+    # contacts (the base's weld body is the world), and the hip cages touch the base's roll
+    # modules at every angle: their friction held a driven hip in place. The floating
+    # robot filters these pairs; do the same here.
+    for leg in ("FR", "FL", "RR", "RL"):
+        spec.add_exclude(bodyname1="base", bodyname2=f"{leg}_hip")
     # Tested leg's joint friction / damping; null keeps the URDF value (0.02 / 0.05).
     for name, friction, damping in zip(
         joint_names(cfg), cfg["sim"]["joint_friction"], cfg["sim"]["joint_damping"]
