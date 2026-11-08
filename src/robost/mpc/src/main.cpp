@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <algorithm>
 #include <cstring>
+#include <deque>
 #include <array>
 #include <cmath>
 #include <memory>
@@ -67,6 +68,11 @@ struct Options {
   double stair_pos_weight = 300.0;    // MPC x / y position weight on stairs (CoM over the support)
   double standup = 0.0;               // [s] > 0: start crouched and rise by joint PD in this time
   double crouch_deg = 135.0;          // knee angle phi of the crouched start (<= 140 soft limit)
+  // Real controller timing: run the controller every 1000 / control_hz physics ticks and
+  // hold its torques in between (zero-order hold), applied delay_ms after they are computed
+  // (CAN state age + command transport). Torque only: no motor-side PD between frames.
+  double control_hz = 1000.0;
+  double delay_ms = 0.0;
 };
 
 Gait ResolveGait(const std::string& name) {
@@ -136,6 +142,8 @@ Options ParseArgs(int argc, char** argv) {
     else if (a == "--crouch-deg") o.crouch_deg = std::atof(next());
     else if (a == "--torque-margin") o.torque_margin = std::atof(next());
     else if (a == "--shift-tol") o.shift_tol = std::atof(next());
+    else if (a == "--control-hz") o.control_hz = std::atof(next());
+    else if (a == "--delay-ms") o.delay_ms = std::atof(next());
     else throw std::runtime_error("unknown argument " + a);
   }
   const std::vector<std::string> valid_gaits = {
@@ -231,6 +239,8 @@ class Simulation {
  public:
   Simulation(mjModel* m, const Options& opt) : m_(m), opt_(opt) {
     m_->opt.timestep = 0.001;  // 1000 Hz physics
+    ctrl_every_ = std::max(1, int(std::lround(1.0 / (opt.control_hz * m_->opt.timestep))));
+    pending_.assign(size_t(std::lround(opt.delay_ms * 1e-3 / m_->opt.timestep)), Vec12::Zero());
     d_ = mj_makeData(m_);
     const int key = mj_name2id(m_, mjOBJ_KEY, "stand");
     if (key >= 0) mj_resetDataKeyframe(m_, d_, key);
@@ -423,7 +433,13 @@ class Simulation {
         s.foot_force[leg] = fz[leg];
       }
     }
-    const Vec12 tau_cmd = ctrl_tick < 0 ? StandUpTorque(s) : controller_->Update(ctrl_tick, s);
+    // --control-hz / --delay-ms: the controller runs at its own rate, its torques arrive late.
+    if (tick_ % ctrl_every_ == 0)
+      held_ = ctrl_tick < 0 ? StandUpTorque(s) : controller_->Update(ctrl_tick, s);
+    pending_.push_back(held_);
+    const Vec12 tau_cmd = pending_.front();
+    pending_.pop_front();
+    if (ctrl_tick > kStandTicks + 1000) Track(s);
     tau_applied_ = actuators_->Apply(d_, tau_cmd);
     if (log_ && tick_ % kLogEvery == 0)
       log_->Write(d_, *controller_, s, tau_cmd, actuators_->limit());
@@ -601,6 +617,28 @@ class Simulation {
                 f(2) + f(5) + f(8) + f(11), sol.ok ? "ok " : "ERR", sol.iterations, sol.solve_ms);
   }
 
+  // Gait tracking after the first second of the gait: forward speed, base attitude and height.
+  void Track(const RobotState& s) {
+    ++trk_.n;
+    trk_.vx += s.vel_world.x();
+    trk_.vx_sq += s.vel_world.x() * s.vel_world.x();
+    trk_.roll_sq += s.rpy.x() * s.rpy.x();
+    trk_.pitch_sq += s.rpy.y() * s.rpy.y();
+    trk_.z += s.com.z();
+    trk_.z_sq += s.com.z() * s.com.z();
+    trk_.tau_peak = std::max(trk_.tau_peak, tau_applied_.cwiseAbs().maxCoeff());
+  }
+  void PrintTrackingSummary() const {
+    if (trk_.n == 0) return;
+    const double n = double(trk_.n), vx = trk_.vx / n, z = trk_.z / n;
+    std::printf("timing: control %.0f Hz, delay %.1f ms | vx mean %.3f (cmd %.2f) std %.3f m/s | "
+                "roll rms %.2f pitch rms %.2f deg | height %.3f std %.4f m | |tau| peak %.1f N m\n",
+                opt_.control_hz, opt_.delay_ms, vx, opt_.cmd.vx,
+                std::sqrt(std::max(0.0, trk_.vx_sq / n - vx * vx)),
+                std::sqrt(trk_.roll_sq / n) * 180 / M_PI, std::sqrt(trk_.pitch_sq / n) * 180 / M_PI,
+                z, std::sqrt(std::max(0.0, trk_.z_sq / n - z * z)), trk_.tau_peak);
+  }
+
   mjModel* m() { return m_; }
   mjData* d() { return d_; }
   long tick() const { return tick_; }
@@ -634,6 +672,13 @@ class Simulation {
   std::unique_ptr<ActuatorModel> actuators_;
   std::unique_ptr<ContactEstimator> estimator_;
   Vec12 tau_applied_ = Vec12::Zero();
+  int ctrl_every_ = 1;           // physics ticks per controller call (--control-hz)
+  Vec12 held_ = Vec12::Zero();   // last controller torques (zero-order hold)
+  std::deque<Vec12> pending_;    // torques on their way to the motors (--delay-ms)
+  struct {
+    long n = 0;
+    double vx = 0, vx_sq = 0, roll_sq = 0, pitch_sq = 0, z = 0, z_sq = 0, tau_peak = 0;
+  } trk_;
   long confusion_[4] = {0, 0, 0, 0};  // [2 * truth + estimate] ticks per foot
   double max_x_ = -1e9, max_z_ = -1e9;
   std::unique_ptr<CsvLog> log_;
@@ -651,6 +696,7 @@ int RunHeadless(Simulation& sim, double duration) {
       sim.PrintContactSummary();
       sim.PrintForceSummary();
       sim.PrintActuatorSummary();
+      sim.PrintTrackingSummary();
       return 1;
     }
     if (sim.tick() % 500 == 0) sim.Print();
@@ -663,6 +709,7 @@ int RunHeadless(Simulation& sim, double duration) {
   sim.PrintContactSummary();
   sim.PrintForceSummary();
   sim.PrintActuatorSummary();
+  sim.PrintTrackingSummary();
   return 0;
 }
 
