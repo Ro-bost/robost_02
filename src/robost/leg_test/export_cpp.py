@@ -102,6 +102,8 @@ def plan_lines(cfg: dict, controller: SwingController) -> list[str]:
         "calib_q": with_fixed(cfg, cfg["real"]["calib_pose"]),
         # motors (hip, thigh, calf)
         "channel": cfg["real"]["channel"],
+        # per joint: real.motors.<part>.channel, default real.channel
+        "motor_channel": [motors[p].get("channel", cfg["real"]["channel"]) for p in PARTS],
         "motor_id": [int(motors[p]["id"]) for p in PARTS],
         "motor_model": [motors[p]["model"] for p in PARTS],
         "motor_kp_max": [MIT_GAIN_MAX[motors[p]["model"]][0] for p in PARTS],

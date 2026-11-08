@@ -670,11 +670,13 @@ class FakeLeg {
   Vec3 effort_, vel_limit_, arm_, tau_applied_ = Vec3::Zero();
 };
 
-// The active motors of the leg on one CAN bus; inactive joints read as fixed_q.
+// The active motors of the leg, each on its CAN bus (one bus for all, or e.g. the hip on
+// its own: three RobStride motors fill a 1 Mbit/s bus behind a USB adapter at 1 kHz).
+// Inactive joints read as fixed_q.
 class Motors {
  public:
-  Motors(const Plan& p, const std::string& channel, const Transmission& tr, double rate_hz)
-      : bus_(channel), channel_(channel) {
+  Motors(const Plan& p, const std::array<std::string, 3>& channels, const Transmission& tr,
+         double rate_hz) {
     const auto active = p.V("active", 3), id = p.V("motor_id", 3);
     const auto& model = p.Raw("motor_model");
     if (model.size() != 3) Fail("plan.txt motor_model: want 3");
@@ -684,6 +686,16 @@ class Motors {
       model_[i] = model[size_t(i)];
       range_[i] = robstride::ModelRange(model_[i]);
       vel_limit_[i] = active_[i] ? range_[i].vel : kInf;
+      if (!active_[i]) continue;
+      size_t b = 0;
+      while (b < channels_.size() && channels_[b] != channels[size_t(i)]) ++b;
+      if (b == channels_.size()) {
+        channels_.push_back(channels[size_t(i)]);
+        buses_.push_back(std::make_unique<robstride::Bus>(channels[size_t(i)]));
+        send_drops_.push_back(0);
+        other_frames_.push_back(0);
+      }
+      bus_of_[i] = int(b);
     }
     const Vec3 raw_fixed = tr.ToMotorPosition(p.V3("fixed_q"));
     for (int i = 0; i < 3; ++i)
@@ -693,33 +705,43 @@ class Motors {
   }
   ~Motors() { Close(); }
 
+  std::string Describe() const {
+    std::string out;
+    for (int i = 0; i < 3; ++i)
+      if (active_[i])
+        out += std::string(out.empty() ? "" : ", ") + kParts[i] + " " + channels_[size_t(bus_of_[i])];
+    return out;
+  }
+
   void Enable() {
     Drain();
     for (int i = 0; i < 3; ++i) {
       if (!active_[i]) continue;
+      robstride::Bus& bus = *buses_[size_t(bus_of_[i])];
       const uint8_t id = id_[i];
       const bool ok =
-          robstride::Request(bus_, robstride::EncodeWriteInt8(id, robstride::param::kRunMode, 0),
+          robstride::Request(bus, robstride::EncodeWriteInt8(id, robstride::param::kRunMode, 0),
                              id) &&
           (can_timeout_ == 0 ||
            robstride::Request(
-               bus_, robstride::EncodeWriteUint32(id, robstride::param::kCanTimeout, can_timeout_),
+               bus, robstride::EncodeWriteUint32(id, robstride::param::kCanTimeout, can_timeout_),
                id)) &&
-          robstride::Request(bus_, robstride::EncodeEnable(id), id);
+          robstride::Request(bus, robstride::EncodeEnable(id), id);
       if (!ok) Fail("no reply from " + std::string(kParts[i]) + " (id " + std::to_string(id) +
-                    ") on " + channel_ + " during setup");
+                    ") on " + channels_[size_t(bus_of_[i])] + " during setup");
       enabled_.push_back(i);
     }
   }
 
-  // Sends one MIT frame per active motor. False if the kernel queue was full.
+  // Sends one MIT frame per active motor. False if a kernel queue was full.
   bool Send(const MotorFrame& f) {
     bool ok = true;
     for (int i = 0; i < 3; ++i) {
       if (!active_[i]) continue;
       robstride::MitCommand c{f.pos[i], f.vel[i], f.kp[i], f.kd[i], f.torque[i]};
-      if (!bus_.Send(robstride::EncodeMit(id_[i], c, range_[i]))) {
-        ++send_drops_;
+      const size_t b = size_t(bus_of_[i]);
+      if (!buses_[b]->Send(robstride::EncodeMit(id_[i], c, range_[i]))) {
+        ++send_drops_[b];
         ok = false;
       }
     }
@@ -735,35 +757,19 @@ class Motors {
       bool all = true;
       for (int i = 0; i < 3; ++i) all &= !active_[i] || fresh[i];
       if (all && timeout_us > 0) break;
-      long wait = 0;
-      if (timeout_us > 0) {
-        wait = long((deadline - robstride::RealtimeNs()) / 1000);
-        if (wait <= 0) break;
+      if (timeout_us > 0 && robstride::RealtimeNs() > deadline) break;
+      bool got_any = false;
+      for (size_t b = 0; b < buses_.size(); ++b) {
+        can_frame f;
+        // async: empty each queue; waiting: short polls round the buses
+        while (buses_[b]->Receive(&f, timeout_us > 0 ? 100 : 0)) {
+          got_any = true;
+          const std::string why = Handle(b, f, &fresh);
+          if (!why.empty()) return why;
+          if (timeout_us > 0) break;
+        }
       }
-      can_frame f;
-      if (!bus_.Receive(&f, wait)) {
-        if (timeout_us == 0) break;
-        continue;
-      }
-      uint8_t device = 0;
-      const robstride::Reply kind = robstride::Peek(f, &device);
-      const int i = Column(device);
-      if (i < 0 || kind == robstride::Reply::kOther) {
-        ++other_frames_;
-        continue;
-      }
-      if (kind == robstride::Reply::kFault) return "fault frame from " + std::string(kParts[i]);
-      robstride::Status s;
-      robstride::Decode(f, &device, &s, &range_[i]);
-      if (s.flags && !(flag_warned_ & (1 << i))) {
-        std::fprintf(stderr, "WARNING: %s status flags 0x%02x\n", kParts[i], s.flags);
-        flag_warned_ |= 1 << i;
-      }
-      last_.pos[i] = s.pos;
-      last_.vel[i] = s.vel;
-      last_.tau[i] = s.torque;
-      last_.temp[i] = s.temp;
-      fresh[i] = true;
+      if (timeout_us == 0 && !got_any) break;
     }
     ++polls_;
     std::string why;
@@ -781,8 +787,9 @@ class Motors {
   const Vec3& vel_limit() const { return vel_limit_; }
 
   void PrintStats() const {
-    std::printf("%s: error frames %ld, send drops %ld, other frames %ld\n", channel_.c_str(),
-                bus_.error_frames(), send_drops_, other_frames_);
+    for (size_t b = 0; b < buses_.size(); ++b)
+      std::printf("%s: error frames %ld, send drops %ld, other frames %ld\n", channels_[b].c_str(),
+                  buses_[b]->error_frames(), send_drops_[b], other_frames_[b]);
     std::printf("ticks without a new reply (state reused):");
     for (int i = 0; i < 3; ++i)
       if (active_[i])
@@ -794,26 +801,48 @@ class Motors {
   void Close() {  // disable whatever was enabled
     for (int i : enabled_) {
       Drain();
-      if (!robstride::Request(bus_, robstride::EncodeDisable(id_[i]), id_[i]))
+      robstride::Bus& bus = *buses_[size_t(bus_of_[i])];
+      if (!robstride::Request(bus, robstride::EncodeDisable(id_[i]), id_[i]))
         std::fprintf(stderr, "warning: disable %s not acknowledged\n", kParts[i]);
     }
     enabled_.clear();
   }
 
  private:
-  int Column(uint8_t device) const {
-    for (int i = 0; i < 3; ++i)
-      if (active_[i] && id_[i] == device) return i;
-    return -1;
+  std::string Handle(size_t b, const can_frame& f, std::array<bool, 3>* fresh) {
+    uint8_t device = 0;
+    const robstride::Reply kind = robstride::Peek(f, &device);
+    int i = -1;
+    for (int j = 0; j < 3; ++j)
+      if (active_[j] && size_t(bus_of_[j]) == b && id_[j] == device) i = j;
+    if (i < 0 || kind == robstride::Reply::kOther) {
+      ++other_frames_[b];
+      return "";
+    }
+    if (kind == robstride::Reply::kFault) return "fault frame from " + std::string(kParts[i]);
+    robstride::Status s;
+    robstride::Decode(f, &device, &s, &range_[i]);
+    if (s.flags && !(flag_warned_ & (1 << i))) {
+      std::fprintf(stderr, "WARNING: %s status flags 0x%02x\n", kParts[i], s.flags);
+      flag_warned_ |= 1 << i;
+    }
+    last_.pos[i] = s.pos;
+    last_.vel[i] = s.vel;
+    last_.tau[i] = s.torque;
+    last_.temp[i] = s.temp;
+    (*fresh)[size_t(i)] = true;
+    return "";
   }
   void Drain() {
     can_frame f;
-    while (bus_.Receive(&f, 0)) {
-    }
+    for (auto& bus : buses_)
+      while (bus->Receive(&f, 0)) {
+      }
   }
 
-  robstride::Bus bus_;
-  std::string channel_;
+  std::vector<std::string> channels_;
+  std::vector<std::unique_ptr<robstride::Bus>> buses_;
+  std::array<int, 3> bus_of_{};
   std::array<bool, 3> active_{};
   std::array<uint8_t, 3> id_{};
   std::array<std::string, 3> model_;
@@ -822,7 +851,8 @@ class Motors {
   Reply last_;
   std::array<int, 3> stale_{}, stale_total_{};
   int stale_limit_ = 1, flag_warned_ = 0;
-  long polls_ = 0, send_drops_ = 0, other_frames_ = 0;
+  long polls_ = 0;
+  std::vector<long> send_drops_, other_frames_;
   uint32_t can_timeout_ = 0;
   std::vector<int> enabled_;
 };
@@ -878,7 +908,7 @@ struct Options {
   if (error) std::fprintf(stderr, "error: %s\n\n", error);
   std::fprintf(stderr,
                "usage: leg_run PLAN_DIR [--fake | --passive [SECONDS=30] | --calibrate]\n"
-               "               [--channel CAN] [--duration S] [--output CSV]\n"
+               "               [--channel CAN (all joints)] [--duration S] [--output CSV]\n"
                "               [--fifo PRIO] [--cpu N]\n");
   std::exit(error ? 2 : 0);
 }
@@ -1020,6 +1050,19 @@ std::string RangeCheck(const Limits& l, const Vec3& q) {
 
 // ----------------------------------------------------------------------------------- runs
 
+// Per joint: --channel (all) beats plan motor_channel, which defaults to plan channel.
+std::array<std::string, 3> Channels(const Options& o, const Plan& p) {
+  std::array<std::string, 3> c;
+  std::vector<std::string> per;
+  try {
+    per = p.Raw("motor_channel");
+  } catch (const std::exception&) {
+  }
+  for (size_t i = 0; i < 3; ++i)
+    c[i] = !o.channel.empty() ? o.channel : per.size() == 3 ? per[i] : p.S("channel");
+  return c;
+}
+
 std::string OutputPath(const Options& o, const char* kind) {
   return o.output.empty() ? o.plan_dir + "/" + kind + "_" + Stamp() + ".csv" : o.output;
 }
@@ -1080,7 +1123,7 @@ int RunFake(const Options& o, const Plan& p, const mjModel* model, const Knee& k
 int RunPassive(const Options& o, const Plan& p, const Knee& knee, const Transmission& tr,
                bool calibrate) {
   const double seconds = calibrate ? 2.0 : o.passive, rate = 200.0;
-  Motors motors(p, o.channel.empty() ? p.S("channel") : o.channel, tr, rate);
+  Motors motors(p, Channels(o, p), tr, rate);
   motors.Enable();
   const Vec3 soft_knee(p.V("soft_range", 6)[4], p.V("soft_range", 6)[5], 0.0);
   const double crank_fold = std::max(knee.MotorRel(soft_knee[0]), knee.MotorRel(soft_knee[1]));
@@ -1146,7 +1189,7 @@ int RunReal(const Options& o, const Plan& p, const mjModel* model, const Knee& k
   late_us.reserve(size_t(max_ticks));
   work_us.reserve(size_t(max_ticks));
 
-  Motors motors(p, o.channel.empty() ? p.S("channel") : o.channel, tr, rate);
+  Motors motors(p, Channels(o, p), tr, rate);
   std::string abort_reason;
   long ticks = 0, overruns = 0;
   int send_failed = 0;  // consecutive ticks with a dropped command frame
@@ -1162,8 +1205,8 @@ int RunReal(const Options& o, const Plan& p, const mjModel* model, const Knee& k
     Command cmd_prev = Command::TorqueOnly(q, Vec3::Zero(), Vec3::Zero());
     std::array<bool, 3> vel_warned{};
     SetupRealtime(o);
-    std::printf("running %.1f s at %.0f Hz (async) on %s... Ctrl+C stops\n", duration, rate,
-                (o.channel.empty() ? p.S("channel") : o.channel).c_str());
+    std::printf("running %.1f s at %.0f Hz (async), %s... Ctrl+C stops\n", duration, rate,
+                motors.Describe().c_str());
     const int64_t period = int64_t(std::llround(1e9 / rate)), start = MonoNs();
     int64_t next = start, prev_wake = 0;
     double t_prev = 0.0;
