@@ -10,7 +10,7 @@
   "ramp_s": 2.0,
   "base_rpy_deg": [0.0, 0.0, 0.0],
   "trajectory": {
-    "_type": "swing: the robot's swing path + swing controller, slowed; sweep: slow triangle for identify.py; sine: joint tracking test.",
+    "_type": "swing: the robot's swing path + swing controller, slowed; sweep: slow triangle for identify.py; sine: joint tracking test; sequence: hip, thigh, knee one at a time (joint PD).",
     "type": "swing",
     "swing": {
       "_comment": "Robot defaults (ControllerConfig): height 0.05, touchdown_depth 0.01, swing_omega, swing_kd 40. With motor_pd false, kd 20 halves the speed-noise torque but leaves the ~11 Hz swing mode lightly damped (real_20261104_002338). Trot swing lasts 0.165 s; here t_swing is 12x slower. After each swing the foot returns along the ground line in t_return.",
@@ -23,6 +23,16 @@
       "omega": [67.4, 57.1, 23.4],
       "kd": [40.0, 40.0, 40.0],
       "feedforward": true
+    },
+    "sequence": {
+      "_comment": "One joint at a time from the standing pose: center -> center + offsets -> center [rad], quintic segments at ~speed_rad_s (min_segment_s each), pause_s between joints, repeats times. Knee +0.2 stops 0.03 rad inside the safe range (extension stop -0.873 minus limit_margin).",
+      "order": ["hip", "thigh", "calf"],
+      "offsets": {"hip": [0.2, -0.2], "thigh": [0.3, -0.3], "calf": [-0.3, 0.2]},
+      "speed_rad_s": 0.2,
+      "min_segment_s": 0.5,
+      "pause_s": 1.0,
+      "repeats": 2,
+      "center": "stand"
     },
     "sweep": {
       "_sweep": "Thigh sweep, knee held at the standing angle. Knee sweep was high [0, 0.63179, -1.05], low [0, 0.63179, -1.75].",

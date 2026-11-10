@@ -84,6 +84,7 @@ class Plan {
       while (s >> v) values.push_back(v);
     }
   }
+  bool Has(const std::string& key) const { return entries_.count(key) > 0; }
   const std::vector<std::string>& Raw(const std::string& key) const {
     const auto it = entries_.find(key);
     if (it == entries_.end()) Fail("plan.txt has no " + key + " (re-export)");
@@ -380,10 +381,22 @@ class SwingPath {  // swing.py SwingPath (the joint table comes from the export)
   std::array<std::vector<double>, 3> q_, qd_;
 };
 
-class SwingController {  // swing.py SwingController + control.py JointPd
+// swing.py SwingController + control.py JointPd; with plan mode = sequence, control.py
+// JointController on the exported joint table (Trajectory type sequence) instead.
+class SwingController {
  public:
   SwingController(const Plan& p, LegCalc& calc, const Knee& knee)
       : calc_(calc), knee_(knee), path_(p) {
+    sequence_ = p.Has("mode") && p.S("mode") == "sequence";  // older plans: swing
+    if (sequence_) {
+      seq_t_ = p.V("seq_times");
+      const auto q = p.V("seq_q", 3 * seq_t_.size()), qd = p.V("seq_qd", 3 * seq_t_.size());
+      for (int j = 0; j < 3; ++j)
+        for (size_t i = 0; i < seq_t_.size(); ++i) {
+          seq_q_[j].push_back(q[3 * i + j]);
+          seq_qd_[j].push_back(qd[3 * i + j]);
+        }
+    }
     const auto active = p.V("active", 3);
     for (int i = 0; i < 3; ++i) {
       active_[i] = active[i] != 0.0;
@@ -415,6 +428,17 @@ class SwingController {  // swing.py SwingController + control.py JointPd
   }
 
   Command operator()(double t, const Vec3& q, const Vec3& qd) {
+    if (sequence_) {  // control.py Trajectory.__call__ + JointPd
+      Vec3 tgt, tgt_d;
+      for (int j = 0; j < 3; ++j) {
+        tgt[j] = Interp(t - ramp_, seq_t_, seq_q_[j]);
+        tgt_d[j] = Interp(t - ramp_, seq_t_, seq_qd_[j]);
+      }
+      if (t >= ramp_) return JointPd(q, qd, tgt, tgt_d);
+      const double x = std::max(t, 0.0) / ramp_;
+      const double s = 3 * x * x - 2 * x * x * x, ds = (6 * x - 6 * x * x) / ramp_;
+      return JointPd(q, qd, q0_ + s * (tgt - q0_), s * tgt_d + ds * (tgt - q0_));
+    }
     if (t < ramp_) {
       const double x = std::max(t, 0.0) / ramp_;
       const double s = 3 * x * x - 2 * x * x * x, ds = (6 * x - 6 * x * x) / ramp_;
@@ -509,6 +533,9 @@ class SwingController {  // swing.py SwingController + control.py JointPd
   Vec3 limit_, kp_, kd_, kp_max_, kd_max_, fixed_q_, q0_, q_lift_;
   double ramp_, blend_, lead_;
   bool feedforward_, motor_pd_, gravity_comp_;
+  bool sequence_ = false;
+  std::vector<double> seq_t_;
+  std::array<std::vector<double>, 3> seq_q_, seq_qd_;
 };
 
 class SaturationGuard {  // control.py SaturationGuard

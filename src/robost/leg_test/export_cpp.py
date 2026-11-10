@@ -17,6 +17,7 @@ swing; the plan goes to runs/leg_test/cpp_plan_<ms>ms unless --output is given):
   python -m robost.leg_test.export_cpp --swing-s 0.5 --cycles 5 --torque-limit 5 5 5
   python -m robost.leg_test.export_cpp --stages      # the staged set, see STAGES
   python -m robost.leg_test.export_cpp --stages --torque-only   # motor_pd off: cpp_plan_tq_<ms>ms
+  python -m robost.leg_test.export_cpp --rate 500 --sequence    # hip, thigh, knee one by one
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ import numpy as np
 
 from robost.leg_test.control import (
     LIMIT_TOLERANCE,
+    Trajectory,
     LOG_DIR,
     PARTS,
     START_SLACK,
@@ -141,7 +143,15 @@ def plan_lines(cfg: dict, controller: SwingController) -> list[str]:
         "path_times": path.times,
         "path_q": path.q_table,
         "path_qd": path.qd_table,
+        "mode": cfg["trajectory"].get("type", "swing"),
     }
+    if entries["mode"] == "sequence":  # joint table after the ramp, 1 ms steps
+        traj = Trajectory(cfg, stand_pose(cfg))
+        times = np.arange(0.0, traj.length + 1e-9, 0.001)
+        targets = [traj.target(t + cfg["ramp_s"]) for t in times]
+        entries["seq_times"] = times
+        entries["seq_q"] = np.array([q for q, _ in targets])
+        entries["seq_qd"] = np.array([qd for _, qd in targets])
     if list(JOINT_NAMES[i] for i in leg) != [f"{cfg['leg']}_{p}_joint" for p in PARTS]:
         raise RuntimeError("leg joint order mismatch")
     return [_line(k, v) for k, v in entries.items()]
@@ -176,8 +186,8 @@ def with_swing(cfg: dict, swing_s=None, cycles=None, torque_limit=None, target_a
 
 
 def export(cfg: dict, output: Path) -> Path:
-    if cfg["trajectory"].get("type", "sine") != "swing":
-        raise SystemExit("export_cpp: only trajectory.type = swing runs in C++")
+    if cfg["trajectory"].get("type", "sine") not in ("swing", "sequence"):
+        raise SystemExit("export_cpp: only trajectory.type swing / sequence run in C++")
     from robost.leg_test.leg_model import GravityModel
 
     uncalibrated = [
@@ -220,6 +230,11 @@ def main(argv=None):
         help="control rate [Hz] (sets sim.action_delay_s = 2 / rate, the async state age); "
         "plans go to cpp_plan_r<rate>_...",
     )
+    parser.add_argument(
+        "--sequence",
+        action="store_true",
+        help="trajectory.type sequence (hip, thigh, knee one at a time): cpp_plan_..._seq",
+    )
     args = parser.parse_args(argv)
     cfg = load_config(args.config)
     tag = "cpp_plan_"
@@ -230,6 +245,14 @@ def main(argv=None):
     if args.torque_only:
         cfg["motor_pd"] = False
         tag += "tq_"
+    if args.sequence:
+        cfg["trajectory"]["type"] = "sequence"
+        length = Trajectory(cfg, stand_pose(cfg)).length
+        cfg["duration_s"] = cfg["ramp_s"] + length + 1.0
+        if args.torque_limit:
+            cfg["torque_limit"] = [float(v) for v in args.torque_limit]
+        export(cfg, args.output or LOG_DIR / f"{tag}seq")
+        return
     if args.stages:
         for swing_s, limit in STAGES:
             staged = with_swing(cfg, swing_s, args.cycles or 5, limit, args.target_abort)

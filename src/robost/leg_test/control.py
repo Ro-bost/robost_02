@@ -100,6 +100,10 @@ class Trajectory:
            for gravity / friction identification (identify.py). Slow enough that the
            joint torque is gravity plus friction; the joint with the largest span moves
            at speed_rad_s, the others proportionally.
+    sequence: one joint at a time (sequence.order), the others held at the center pose:
+           each joint goes center -> center + offsets... -> center along quintic segments
+           (zero end speed and acceleration) at about speed_rad_s, pause_s between
+           joints, the whole order repeats times.
     """
 
     def __init__(self, cfg: dict, q0: np.ndarray):
@@ -107,6 +111,9 @@ class Trajectory:
         self.kind = traj.get("type", "sine")
         self.ramp = cfg["ramp_s"]
         self.q0 = np.asarray(q0, dtype=float).copy()
+        if self.kind == "sequence":
+            self._build_sequence(cfg, traj["sequence"])
+            return
         if self.kind == "sweep":
             sweep = traj["sweep"]
             self.high = with_fixed(cfg, sweep["high"])
@@ -119,7 +126,39 @@ class Trajectory:
         self.omega = 2 * np.pi * np.array(traj["frequency_hz"])
         self.phase = np.array(traj["phase_rad"])
 
+    def _build_sequence(self, cfg: dict, seq: dict):
+        center = stand_pose(cfg) if seq.get("center", "stand") == "stand" else seq["center"]
+        self.center = with_fixed(cfg, center)
+        active = active_mask(cfg)
+        self.segments = []  # (start, duration, joint, from, to), from the end of the ramp
+        t = 0.0
+        for _ in range(int(seq["repeats"])):
+            for part in seq["order"]:
+                j = PARTS.index(part)
+                if not active[j]:
+                    continue
+                points = [0.0, *seq["offsets"][part], 0.0]
+                for a, b in zip(points[:-1], points[1:]):
+                    d = max(abs(b - a) / seq["speed_rad_s"], seq["min_segment_s"])
+                    self.segments.append((t, d, j, self.center[j] + a, self.center[j] + b))
+                    t += d
+                t += seq["pause_s"]
+        self.length = t  # [s] after the ramp
+
+    def _sequence_target(self, t: float) -> tuple[np.ndarray, np.ndarray]:
+        q, qd = self.center.copy(), np.zeros(3)
+        tt = t - self.ramp
+        for start, d, j, a, b in self.segments:
+            if start <= tt < start + d:
+                x = (tt - start) / d
+                q[j] = a + (b - a) * x**3 * (10 - 15 * x + 6 * x**2)
+                qd[j] = (b - a) * 30 * x**2 * (1 - x) ** 2 / d
+                break
+        return q, qd
+
     def target(self, t: float) -> tuple[np.ndarray, np.ndarray]:
+        if self.kind == "sequence":
+            return self._sequence_target(t)
         if self.kind == "sweep":
             phase = (max(t - self.ramp, 0.0) / self.period) % 1.0
             s, ds = (2 * phase, 2.0) if phase < 0.5 else (2 - 2 * phase, -2.0)
@@ -194,7 +233,9 @@ class JointPd:
 
     def command(self, q, qd, q_des, qd_des) -> Command:
         ff = self.gravity(q) if self.gravity is not None else np.zeros(3)
-        cmd = Command(np.asarray(q_des), np.asarray(qd_des), ff, self.kp * self.active, self.kd * self.active)
+        cmd = Command(
+            np.asarray(q_des), np.asarray(qd_des), ff, self.kp * self.active, self.kd * self.active
+        )
         if not self.motor_pd:
             cmd = Command.torque_only(q_des, qd_des, cmd.torque(q, qd))
         return cmd.clipped(q, qd, self.limit)
