@@ -214,12 +214,22 @@ def main(argv=None):
         action="store_true",
         help="motor_pd false: kp = kd = 0 in the MIT frames, the host sends the whole torque",
     )
+    parser.add_argument(
+        "--rate",
+        type=float,
+        help="control rate [Hz] (sets sim.action_delay_s = 2 / rate, the async state age); "
+        "plans go to cpp_plan_r<rate>_...",
+    )
     args = parser.parse_args(argv)
     cfg = load_config(args.config)
     tag = "cpp_plan_"
+    if args.rate:
+        cfg["rate_hz"] = float(args.rate)
+        cfg["sim"]["action_delay_s"] = 2.0 / args.rate
+        tag = f"cpp_plan_r{round(args.rate)}_"
     if args.torque_only:
         cfg["motor_pd"] = False
-        tag = "cpp_plan_tq_"
+        tag += "tq_"
     if args.stages:
         for swing_s, limit in STAGES:
             staged = with_swing(cfg, swing_s, args.cycles or 5, limit, args.target_abort)
