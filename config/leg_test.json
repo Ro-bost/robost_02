@@ -25,10 +25,10 @@
       "feedforward": true
     },
     "sequence": {
-      "_comment": "One joint at a time from the standing pose: center -> center + offsets -> center [rad], quintic segments at ~speed_rad_s (min_segment_s each), pause_s between joints, repeats times. Knee +0.2 stops 0.03 rad inside the safe range (extension stop -0.873 minus limit_margin).",
+      "_comment": "One joint at a time from the standing pose: center -> center + offsets -> center [rad], quintic segments at ~speed_rad_s (min_segment_s each), pause_s between joints, repeats times. Knee +0.2 stops 0.03 rad inside the safe range (extension stop -0.873 minus limit_margin); knee -0.8 folds to phi 112 deg (soft limit 140). Sim at 500 Hz / 4 ms: no contacts, error < 0.035 rad, torque < 1.7 N m.",
       "order": ["hip", "thigh", "calf"],
-      "offsets": {"hip": [0.2, -0.2], "thigh": [0.3, -0.3], "calf": [-0.3, 0.2]},
-      "speed_rad_s": 0.2,
+      "offsets": {"hip": [0.4, -0.4], "thigh": [0.7, -0.7], "calf": [-0.8, 0.2]},
+      "speed_rad_s": 0.4,
       "min_segment_s": 0.5,
       "pause_s": 1.0,
       "repeats": 2,
