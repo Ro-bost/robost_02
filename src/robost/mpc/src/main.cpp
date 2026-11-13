@@ -440,6 +440,7 @@ class Simulation {
     const Vec12 tau_cmd = pending_.front();
     pending_.pop_front();
     if (ctrl_tick > kStandTicks + 1000) Track(s);
+    TrackKneeFold(s);
     tau_applied_ = actuators_->Apply(d_, tau_cmd);
     if (log_ && tick_ % kLogEvery == 0)
       log_->Write(d_, *controller_, s, tau_cmd, actuators_->limit());
@@ -450,6 +451,22 @@ class Simulation {
     max_x_ = std::max(max_x_, s.com.x());
     max_z_ = std::max(max_z_, s.com.z());
     return s.com.z() > 0.10 && std::abs(s.rpy.x()) < 0.8 && std::abs(s.rpy.y()) < 0.9;
+  }
+
+  // Knee fold past the soft limit: when, which leg, stance or swing, and how high the foot
+  // sits under the body (body frame), for the summary.
+  void TrackKneeFold(const RobotState& s) {
+    for (int leg = 0; leg < kNumLegs; ++leg) {
+      const double q = d_->qpos[m_->jnt_qposadr[m_->dof_jntid[robot_->dof(leg, 2)]]];
+      const double phi = -q * 180.0 / M_PI;
+      if (q >= kKneeSoftFoldQ) continue;
+      const bool stance = controller_->stance()[leg];
+      ++knee_past_[stance];
+      KneeEvent e{d_->time, leg, stance, phi, (s.R.transpose() * (s.foot_world[leg] - s.pos)).z(),
+                  controller_->gait().name};
+      if (knee_first_.leg < 0) knee_first_ = e;
+      if (phi > knee_worst_.phi) knee_worst_ = e;
+    }
   }
 
   // --force-stats: for each stance foot on the ground, the MPC ground force against
@@ -599,6 +616,13 @@ class Simulation {
                 "past soft limit %.2f%% of ticks\n",
                 -q_fold * 180.0 / M_PI, -kKneeSoftFoldQ * 180.0 / M_PI,
                 100.0 * past / std::max(1L, ticks));
+    if (knee_first_.leg < 0) return;
+    static const char* kLeg[kNumLegs] = {"FR", "FL", "RR", "RL"};
+    std::printf("    past the soft limit: %.2f s in swing, %.2f s in stance (leg-seconds)\n",
+                knee_past_[0] * m_->opt.timestep, knee_past_[1] * m_->opt.timestep);
+    for (const auto& [name, e] : {std::pair{"first", knee_first_}, std::pair{"worst", knee_worst_}})
+      std::printf("    %s: t=%.2f s %s %s phi %.1f deg, foot %.3f m below the base (%s)\n", name,
+                  e.t, kLeg[e.leg], e.stance ? "stance" : "swing", e.phi, -e.foot_z, e.gait);
   }
 
   void Print() const {
@@ -681,6 +705,15 @@ class Simulation {
   } trk_;
   long confusion_[4] = {0, 0, 0, 0};  // [2 * truth + estimate] ticks per foot
   double max_x_ = -1e9, max_z_ = -1e9;
+  struct KneeEvent {
+    double t = 0.0;
+    int leg = -1;
+    bool stance = false;
+    double phi = 0.0, foot_z = 0.0;
+    const char* gait = "";
+  };
+  KneeEvent knee_first_, knee_worst_;
+  long knee_past_[2] = {0, 0};  // ticks x legs past the knee soft limit: swing, stance
   std::unique_ptr<CsvLog> log_;
   RobotState last_;
   long tick_ = 0;

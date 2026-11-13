@@ -33,8 +33,8 @@
 namespace robost_mpc {
 
 constexpr double kKneeSoftFoldQ = -2.44346;  // [rad] phi 140 deg, URDF soft_lower_limit
-constexpr double kKneeWallKp = 100.0;        // [N m/rad] wall past the soft limit
-constexpr double kKneeWallKd = 2.0;          // [N m s/rad]
+constexpr double kKneeWallKp = 300.0;        // [N m/rad] wall past the soft limit
+constexpr double kKneeWallKd = 6.0;          // [N m s/rad]
 
 struct MotorSpec {
   const char* name;
