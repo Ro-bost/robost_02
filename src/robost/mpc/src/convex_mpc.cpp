@@ -1,6 +1,7 @@
 #include "robost_mpc/convex_mpc.hpp"
 
 #include <chrono>
+#include <cmath>
 #include <vector>
 
 #include <osqp.h>
@@ -169,7 +170,7 @@ MpcSolution ConvexMpc::Solve(const MpcProblem& problem) const {
 
   // Friction cone + normal force bounds.
   const int n_con = 5 * kNumLegs * k;
-  const double mu = params_.mu;
+  const double mu = params_.mu / std::sqrt(2.0);  // inner pyramid of the cone (see MpcParams)
   Eigen::VectorXd lo(n_con), hi(n_con);
   trip.clear();
   for (int i = 0; i < k; ++i) {

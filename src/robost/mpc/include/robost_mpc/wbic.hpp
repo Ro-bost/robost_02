@@ -32,7 +32,7 @@ struct WbicParams {
   double max_body_xy_err = 0.02;  // [m]
   double w_force = 1.0;  // Q1: reaction force relaxation
   double w_base = 0.1;   // Q2: floating-base acceleration relaxation
-  double mu = 0.6;
+  double mu = 0.6;  // friction cone, inner pyramid as in the MPC: |fx|, |fy| <= mu / sqrt(2) f_z
   // Joint PD on the joint commands, per joint type (hip, thigh, calf) [N m/rad], [N m s/rad].
   // Mini-Cheetah used 3 / 0.3 (hip kd 1) on a 40 kHz joint loop; here the motors run it.
   Vec3 joint_kp = Vec3::Zero();

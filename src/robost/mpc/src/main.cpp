@@ -42,6 +42,7 @@ struct Options {
   bool contact_check = true;         // flat: stance force only while the foot touches the ground
   bool swing_ff = true;              // swing-leg feedforward (Di Carlo et al. eq. 2)
   double f_max = 0.0;                // [N] MPC normal force cap (0 = what the motors hold)
+  double mu = 0.6;                   // friction coefficient the MPC / WBIC forces respect
   bool force_stats = false;          // compare MPC ground forces with the simulator's
   bool wbic = false;                 // whole-body impulse control on the MPC forces
   bool motor_pd = false;             // swing law stiffness / damping in the motors (MIT kp / kd)
@@ -101,6 +102,7 @@ Options ParseArgs(int argc, char** argv) {
     else if (a == "--no-contact-check") o.contact_check = false;
     else if (a == "--no-swing-ff") o.swing_ff = false;
     else if (a == "--f-max") o.f_max = std::atof(next());
+    else if (a == "--mu") o.mu = std::atof(next());
     else if (a == "--force-stats") o.force_stats = true;
     else if (a == "--wbic") o.wbic = true;
     else if (a == "--motor-pd") o.motor_pd = true;
@@ -211,6 +213,11 @@ class Simulation {
  public:
   Simulation(mjModel* m, const Options& opt) : m_(m), opt_(opt) {
     m_->opt.timestep = 0.001;  // 1000 Hz physics
+    // Real friction is isotropic: an elliptic cone, |f_t| <= mu f_n in every direction. The
+    // scene's default pyramidal cone allows only |fx| + |fy| <= mu f_n (0.57 f_n on a
+    // diagonal at mu 0.8), so feet slid under the MPC's planned forces (pace: 0.16 m/s
+    // sideways). Set here so the scene shared with RL keeps its own setting.
+    m_->opt.cone = mjCONE_ELLIPTIC;
     ctrl_every_ = std::max(1, int(std::lround(1.0 / (opt.control_hz * m_->opt.timestep))));
     pending_.assign(size_t(std::lround(opt.delay_ms * 1e-3 / m_->opt.timestep)), JointCommand());
     d_ = mj_makeData(m_);
@@ -254,6 +261,7 @@ class Simulation {
     cfg.wbic.kd_body_ori = cfg.wbic.kd_body_pos = cfg.wbic.kd_foot = opt.wbic_task_kd;
     cfg.wbic.joint_kp = Vec3::Constant(opt.wbic_joint_kp);
     cfg.wbic.joint_kd = Vec3(opt.wbic_joint_kd * 10.0 / 3.0, opt.wbic_joint_kd, opt.wbic_joint_kd);
+    cfg.mpc.mu = opt.mu;
     cfg.wbic.mu = cfg.mpc.mu;
     cfg.wbic.max_body_xy_err = opt.wbic_xy_err;
     // f_max: the largest vertical foot force every leg can hold in the standing pose

@@ -37,7 +37,11 @@ struct MpcParams {
   double mass = 18.08;       // lumped body mass [kg]
   Mat3 inertia_body = Mat3::Identity();  // body-frame inertia about the CoM
   double gravity = 9.81;
-  double mu = 0.6;           // friction coefficient
+  // Friction coefficient the planned forces must respect. The cone |f_t| <= mu f_z is
+  // approximated from inside: |fx|, |fy| <= mu / sqrt(2) f_z, so no direction (diagonal
+  // included) asks for more than mu f_z. The square |fx|, |fy| <= mu f_z allowed 1.41 mu
+  // on a diagonal, and feet slid under it.
+  double mu = 0.6;
   double f_min = 10.0;       // stance-leg normal force bounds [N] (paper Table I: 10 / 666)
   double f_max = 300.0;      // main.cpp replaces it with what the leg motors can hold
   // Diagonal of L, ordered like x: [roll, pitch, yaw, x, y, z, wx, wy, wz, vx, vy, vz]

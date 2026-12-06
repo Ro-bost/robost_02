@@ -1,5 +1,6 @@
 #include "robost_mpc/wbic.hpp"
 
+#include <cmath>
 #include <vector>
 
 #include <osqp.h>
@@ -107,7 +108,7 @@ WbicOutput Wbic::Compute(const RobotState& s, const std::array<bool, kNumLegs>& 
       for (int c = 0; c < nc; ++c) trip.emplace_back(r, 6 + c, -Jc_f_T(r, c));
     }
     lo.head(6) = hi.head(6) = base_rhs + Jc_f_T * fc_mpc;
-    const double mu = params_.mu;
+    const double mu = params_.mu / std::sqrt(2.0);  // inner pyramid of the cone
     for (int i = 0; i < nc / 3; ++i) {
       const int row = 6 + 5 * i, col = 6 + 3 * i;
       const Vec3 f = fc_mpc.segment<3>(3 * i);
