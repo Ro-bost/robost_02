@@ -7,8 +7,7 @@
 #include <cstring>
 
 namespace robost_mpc {
-LocomotionController::LocomotionController(const ControllerConfig& cfg, const RobotState& initial,
-                                           const Terrain* terrain)
+LocomotionController::LocomotionController(const ControllerConfig& cfg, const RobotState& initial)
     : cfg_(cfg), mpc_(cfg.mpc), wbic_(cfg.wbic) {
   const Mat3 Rz_T = RotZ(initial.rpy.z()).transpose();
   ground_foot_z_ = 0.0;
@@ -22,9 +21,6 @@ LocomotionController::LocomotionController(const ControllerConfig& cfg, const Ro
   z_des_ = initial.com.z();
   yaw_des_ = initial.rpy.z();
   xy_des_ = initial.com.head<2>();
-  if (StairPlanner::Needed(terrain))
-    stairs_ = std::make_unique<StairPlanner>(terrain, cfg.stair, ground_foot_z_, cfg.physics_dt,
-                                             cfg.ticks_per_mpc, initial.foot_world);
 }
 
 void LocomotionController::SetGait(const Gait& gait, long tick) {
@@ -46,16 +42,8 @@ void LocomotionController::GainCap(const Vec3& q_leg, Vec3* kp_max, Vec3* kd_max
 }
 
 JointCommand LocomotionController::Update(long tick, const RobotState& s) {
-  auto position = [&]() {
-    const long offset = stairs_ ? stairs_->clock_offset() : 0;
-    const long rel = std::max(0L, tick - gait_start_tick_ - offset);
-    return std::fmod(static_cast<double>(rel) / cfg_.ticks_per_mpc, gait_.segments);
-  };
-  double segment_pos = position();
-  if (stairs_ && std::strcmp(gait_.name, "stand") != 0) {
-    stairs_->Gate(gait_, segment_pos, s, liftoff_);  // may shift the gait clock
-    segment_pos = position();
-  }
+  const long rel = std::max(0L, tick - gait_start_tick_);
+  const double segment_pos = std::fmod(static_cast<double>(rel) / cfg_.ticks_per_mpc, gait_.segments);
 
   const bool check = ContactCheck();
   std::array<bool, kNumLegs> stance;
@@ -81,7 +69,6 @@ JointCommand LocomotionController::Update(long tick, const RobotState& s) {
       early_[leg] = landed = true;
     }
   }
-  if (stairs_) stairs_->AfterTick(stance);
 
   // Ramp the command with bounded acceleration: a step from rest to a fast
   // speed otherwise demands one huge push from the first diagonal pair.
@@ -147,7 +134,6 @@ JointCommand LocomotionController::Update(long tick, const RobotState& s) {
       // tau = -J_world^T f: the leg pushes the ground with -f. The leg-link
       // gravity/Coriolis term is added because RS06 legs are ~half the mass.
       tau_leg = -J.transpose() * forces_.segment<3>(3 * leg) + s.leg_bias[leg];
-      if (stairs_) tau_leg += J.transpose() * stairs_->ContactSeeking(leg, s);
     } else {
       // Swing: Bezier in xy; z rises to the apex and comes back down, both
       // halves with zero end velocity so the foot lands softly instead of
@@ -156,15 +142,10 @@ JointCommand LocomotionController::Update(long tick, const RobotState& s) {
       const double p = std::clamp(gait_.SwingProgress(leg, segment_pos), 0.0, 1.0);
       const Vec3 p0 = liftoff_[leg];
       Vec3 pf = Foothold(leg, s);
-      Vec3 pos, vel, acc = Vec3::Zero();  // stair swings give no reference acceleration
-      if (stairs_) {
-        pf = stairs_->Landing(leg, p, pf);
-        stairs_->Swing(leg, p0, pf, cfg_.touchdown_depth, p, t_swing, &pos, &vel);
-      } else {
-        pf.z() -= cfg_.touchdown_depth;
-        LevelSwing(p0, pf, std::max(p0.z(), pf.z()) + cfg_.swing_height, p, t_swing, &pos, &vel,
-                   &acc);
-      }
+      Vec3 pos, vel, acc;
+      pf.z() -= cfg_.touchdown_depth;
+      LevelSwing(p0, pf, std::max(p0.z(), pf.z()) + cfg_.swing_height, p, t_swing, &pos, &vel,
+                 &acc);
       landing_[leg] = pf;
 
       // Paper eq. (1)-(3): the world-frame trajectory is tracked in the body frame,
@@ -216,25 +197,6 @@ JointCommand LocomotionController::Update(long tick, const RobotState& s) {
     }
     tau.segment<3>(3 * leg) = tau_leg;
   }
-  if (cfg_.leg_dynamics) {
-    Eigen::Matrix<double, 6, 1> a_base;  // generalized: world linear, body angular
-    a_base << body_acc, Rt * body_ang_acc;
-    for (int leg = 0; leg < kNumLegs; ++leg) {
-      // Stance: J_leg qdd_leg = -(J_base a_base + J_dot qd) keeps the foot still. Damped
-      // least squares near the straight-knee singularity.
-      Vec3 qdd_leg = Vec3::Zero();
-      if (contact[leg]) {
-        const Mat3& J = s.J_leg[leg];
-        const Vec3 foot_acc = s.J_foot[leg].leftCols<6>() * a_base + s.foot_acc_bias[leg];
-        qdd_leg = J.transpose() *
-                  (J * J.transpose() + 1e-4 * Mat3::Identity()).ldlt().solve(-foot_acc);
-      }
-      for (int j = 0; j < 3; ++j) {
-        const int v = s.dof[3 * leg + j];
-        tau(3 * leg + j) += s.A.row(v).head<6>().dot(a_base) + s.M_leg[leg].row(j).dot(qdd_leg);
-      }
-    }
-  }
   motor.tau_ff = tau;
   if (!cfg_.use_wbic) return motor;
 
@@ -246,9 +208,7 @@ JointCommand LocomotionController::Update(long tick, const RobotState& s) {
   WbicTask ori;
   ori.J = Eigen::MatrixXd::Zero(3, nv);
   ori.J.block<3, 3>(0, 3) = s.R;  // world angular velocity = R * body angular velocity
-  const Mat3 R_des =
-      RotZ(yaw_des_ + cmd_.yaw_rate * t_ref) *
-      Eigen::AngleAxisd(wbc_pitch_, Vec3::UnitY()).toRotationMatrix();
+  const Mat3 R_des = RotZ(yaw_des_ + cmd_.yaw_rate * t_ref);
   const Eigen::AngleAxisd ori_err(R_des * Rt);
   ori.err = ori_err.angle() * ori_err.axis();
   ori.vel_des = Vec3(0.0, 0.0, cmd_.yaw_rate);
@@ -312,45 +272,22 @@ void LocomotionController::RunMpc(long tick, double segment_pos, const RobotStat
   yaw_des_ += cmd_.yaw_rate * solve_dt;
   yaw_des_ = s.rpy.z() + std::remainder(yaw_des_ - s.rpy.z(), 2.0 * M_PI);
 
-  Vec3 v_des = (is_stand || (stairs_ && stairs_->holding())) ? Vec3::Zero() : Vec3(RotZ(s.rpy.z()) * Vec3(cmd_.vx, cmd_.vy, 0.0));
-  if (stairs_) {
-    std::array<bool, kNumLegs> st;
-    for (int leg = 0; leg < kNumLegs; ++leg) st[leg] = gait_.Stance(leg, segment_pos + 1e-6);
-    stairs_->LimitVelocity(s, st, &v_des);
-  }
+  const Vec3 v_des = is_stand ? Vec3::Zero() : Vec3(RotZ(s.rpy.z()) * Vec3(cmd_.vx, cmd_.vy, 0.0));
   xy_des_ += v_des.head<2>() * solve_dt;
 
-  // Body height and pitch follow the terrain under the predicted footprint.
-  // The pitch is the slope of the plane through the front and rear feet, and
-  // the height is measured along the body normal, so the legs keep their
-  // nominal length on a slope. On flat ground this is (z_des_, 0).
-  auto body_ref = [&](double t, double* z, double* pitch) {
-    if (!stairs_) {
-      *z = z_des_;
-      *pitch = 0.0;
-      return;
-    }
-    stairs_->BodyReference(s, v_des, t, z_des_, nominal_foot_, z, pitch);
-  };
-
+  // Level body at the standing CoM height.
   prob.x_ref.resize(kStateDim, k);
   prob.contact.resize(kNumLegs, k);
   const double seg0 = segment_pos + 1e-6;
-  double z_prev, pitch_now;
-  body_ref(0.0, &z_prev, &pitch_now);
-  wbc_pos_ = Vec3(xy_des_.x(), xy_des_.y(), z_prev);
+  wbc_pos_ = Vec3(xy_des_.x(), xy_des_.y(), z_des_);
   wbc_vel_ = v_des;
-  wbc_pitch_ = pitch_now;
   wbc_tick_ = tick;
   for (int n = 0; n < k; ++n) {
     const double t = (n + 1) * p.dt;
-    double z_ref, pitch_ref;
-    body_ref(t, &z_ref, &pitch_ref);
-    prob.x_ref.col(n) << 0.0, pitch_ref, yaw_des_ + cmd_.yaw_rate * t,
-        xy_des_.x() + v_des.x() * t, xy_des_.y() + v_des.y() * t, z_ref,
+    prob.x_ref.col(n) << 0.0, 0.0, yaw_des_ + cmd_.yaw_rate * t,
+        xy_des_.x() + v_des.x() * t, xy_des_.y() + v_des.y() * t, z_des_,
         0.0, 0.0, cmd_.yaw_rate,
-        v_des.x(), v_des.y(), (z_ref - z_prev) / p.dt;
-    z_prev = z_ref;
+        v_des.x(), v_des.y(), 0.0;
     for (int leg = 0; leg < kNumLegs; ++leg)
       prob.contact(leg, n) = gait_.Stance(leg, seg0 + n) ? 1 : 0;
   }
@@ -371,7 +308,6 @@ void LocomotionController::RunMpc(long tick, double segment_pos, const RobotStat
   // foothold. Both are taken relative to the predicted CoM at that step.
   for (int leg = 0; leg < kNumLegs; ++leg) prob.r_foot[leg] = s.foot_world[leg] - s.com;
   prob.r_foot_steps.resize(k);
-  std::vector<FootArray> foot_plan(k);
   for (int leg = 0; leg < kNumLegs; ++leg) {
     Vec3 foot = late[leg] ? landing_[leg] : s.foot_world[leg];  // a late foot lands there
     bool on_ground = gait_.Stance(leg, seg0) || (check && early_[leg]);
@@ -379,16 +315,8 @@ void LocomotionController::RunMpc(long tick, double segment_pos, const RobotStat
       const bool st = prob.contact(leg, n);
       if (st && !on_ground) foot = Foothold(leg, s, n * p.dt);
       on_ground = st;
-      foot_plan[n][leg] = foot;
       prob.r_foot_steps[n][leg] = foot - (s.com + v_des * (n * p.dt));
     }
-  }
-
-  // Stairs: crawl CoM reference and per-leg force bounds.
-  if (stairs_) {
-    stairs_->CrawlReference(foot_plan, &prob);
-    stairs_->ForceLimits(foot_plan, s, nominal_foot_, p.f_max, &prob);
-    stairs_->TorqueBounds(foot_plan, s, &prob);
   }
 
   last_ = mpc_.Solve(prob);
@@ -396,7 +324,7 @@ void LocomotionController::RunMpc(long tick, double segment_pos, const RobotStat
 }
 
 bool LocomotionController::ContactCheck() const {
-  return cfg_.contact_check && !stairs_ && std::strcmp(gait_.name, "stand") != 0;
+  return cfg_.contact_check && std::strcmp(gait_.name, "stand") != 0;
 }
 
 // Raibert heuristic with capture-point feedback. `t_ahead` shifts the CoM
@@ -415,7 +343,6 @@ Vec3 LocomotionController::Foothold(int leg, const RobotState& s, double t_ahead
   Vec3 com = s.com;
   com.head<2>() += v_des.head<2>() * t_ahead;
   Vec3 target = com + RotZ(s.rpy.z()) * nominal_foot_[leg] + shift;
-  if (stairs_) return stairs_->PlaceFoot(target);
   target.z() = ground_foot_z_;
   return target;
 }

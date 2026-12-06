@@ -1,4 +1,4 @@
-// Swing-foot helpers shared by flat-ground and stair swings.
+// Swing-foot trajectory helpers.
 #pragma once
 
 #include "robost_mpc/convex_mpc.hpp"

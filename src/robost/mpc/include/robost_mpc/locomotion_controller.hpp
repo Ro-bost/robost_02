@@ -9,8 +9,6 @@
 #include "robost_mpc/convex_mpc.hpp"
 #include "robost_mpc/joint_command.hpp"
 #include "robost_mpc/mujoco_robot.hpp"
-#include "robost_mpc/stair_planner.hpp"
-#include "robost_mpc/terrain.hpp"
 #include "robost_mpc/wbic.hpp"
 
 namespace robost_mpc {
@@ -50,14 +48,6 @@ struct Gait {
   static Gait Walk() { return {"walk", 12, {0, 6, 9, 3}, {9, 9, 9, 9}}; }
   // Gallop: rotary gallop with staggered sequence (Di Carlo 2018, Kim 2019)
   static Gait Gallop() { return {"gallop", 10, {0, 2, 7, 5}, {4, 4, 4, 4}}; }
-  // Stairs: slower versions with longer swings so a foot has time to clear a riser.
-  static Gait StairTrot() { return {"stair_trot", 20, {0, 10, 10, 0}, {10, 10, 10, 10}}; }
-  // 4-beat crawl, 75% duty: exactly one leg in swing at any time.
-  // 80% duty crawl with a 0.1 s all-feet-down interval between swings, which gives the
-  // body time to shift over the next support triangle. Cycle 2 s: 0.16 m/s = one 0.32 m tread.
-  static Gait StairCrawl() { return {"stair_crawl", 60, {0, 30, 45, 15}, {48, 48, 48, 48}}; }
-  // One cycle is 1.6 s and each leg swings for 0.4 s; at 0.2 m/s a foot advances one tread per cycle.
-  static Gait StairWalk() { return {"stair_walk", 48, {0, 24, 36, 12}, {36, 36, 36, 36}}; }
 };
 
 struct Command {
@@ -75,7 +65,6 @@ struct ControllerConfig {
   double foothold_kv = 0.15;    // [s] velocity feedback (closer to sqrt(h/g) ~ 0.19)
   double max_lin_acc = 1.5;     // [m/s^2] command ramp
   double max_yaw_acc = 3.0;     // [rad/s^2]
-  StairConfig stair;            // only used when the terrain is not flat
   // Flat ground: a scheduled stance leg gets its MPC force only while its foot really
   // touches the ground. A foot that has not landed (or bounced off) holds its xy and
   // reaches down instead, and the MPC plans that step without it.
@@ -94,10 +83,6 @@ struct ControllerConfig {
   // references into joint torques with the full multi-body dynamics.
   bool use_wbic = false;
   WbicParams wbic;
-  // Leg inverse dynamics (between -J^T f and WBIC): add the leg rows of the full equation of
-  // motion for the base acceleration the MPC forces plan, and in stance the joint
-  // acceleration that keeps the foot still. MPC forces and swing references are unchanged.
-  bool leg_dynamics = false;
   // Motor-side PD (MIT frames). Swing legs: the swing law's stiffness and damping mapped to
   // the joints (diagonal of Jb^T Kp Jb, Jb^T Kd Jb, within the MIT gain range) run in the
   // motors; the host sends the rest as tau_ff. WBIC's joint PD always runs in the motors.
@@ -113,9 +98,7 @@ struct ControllerConfig {
 class LocomotionController {
  public:
   // `initial` defines the nominal stance (foot layout, CoM height, ground).
-  // `terrain` may be null (flat ground); it must outlive the controller.
-  LocomotionController(const ControllerConfig& cfg, const RobotState& initial,
-                       const Terrain* terrain = nullptr);
+  LocomotionController(const ControllerConfig& cfg, const RobotState& initial);
 
   // Takes effect at the next MPC tick so gait segments stay aligned with MPC.
   void SetGait(const Gait& gait, long tick);
@@ -128,9 +111,6 @@ class LocomotionController {
   const MpcSolution& last_solution() const { return last_; }
   const Gait& gait() const { return gait_; }
   const Vec12& forces() const { return forces_; }
-  // Stairs only: gait clock waiting time [ticks] and early touchdowns (0 on flat ground).
-  long hold_ticks() const { return stairs_ ? stairs_->clock_offset() : 0; }
-  int early_touchdowns() const { return stairs_ ? stairs_->early_touchdowns() : 0; }
   // Scheduled stance per leg from the last Update() (debug/logging).
   const std::array<bool, kNumLegs>& stance() const { return was_stance_; }
   // Flat ground: ticks each leg spent scheduled in stance without ground contact.
@@ -144,12 +124,10 @@ class LocomotionController {
   Vec3 Foothold(int leg, const RobotState& s, double t_ahead = 0.0) const;
 
   ControllerConfig cfg_;
-  std::unique_ptr<StairPlanner> stairs_;  // null on flat ground
   ConvexMpc mpc_;
   Wbic wbic_;
-  // WBIC body references, set at each MPC solve: CoM position (advanced by vel), pitch.
+  // WBIC body references, set at each MPC solve: CoM position (advanced by vel).
   Vec3 wbc_pos_ = Vec3::Zero(), wbc_vel_ = Vec3::Zero();
-  double wbc_pitch_ = 0.0;
   long wbc_tick_ = 0;
   Gait gait_ = Gait::Stand();
   long gait_start_tick_ = 0;

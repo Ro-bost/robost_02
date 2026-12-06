@@ -19,7 +19,6 @@
 #include "robost_mpc/contact_estimator.hpp"
 #include "robost_mpc/locomotion_controller.hpp"
 #include "robost_mpc/mujoco_robot.hpp"
-#include "robost_mpc/terrain.hpp"
 
 #ifdef ROBOST_MPC_WITH_VIEWER
 #include <GLFW/glfw3.h>
@@ -39,17 +38,11 @@ struct Options {
   double torque_scale = 1.0;  // scales the whole motor envelope (1 = the real RS02 / RS06)
   bool motor_caps = false;    // allow the RS06 thigh its 36 N m peak instead of the 23 N m cap
   std::string knee_csv = "assets/robost_hw/knee_linkage.csv";
-  double stair_pitch_weight = 40.0;  // MPC pitch weight when the scene has stairs
-  double stair_roll_weight = 100.0;  // MPC roll weight when the scene has stairs
-  double tread_margin = 0.07;        // [m] footholds stay this far from every riser
-  double stair_clearance = 0.06;     // [m] swing apex above the highest terrain on the path
-  bool contact_gating = true;        // stairs: gait clock waits for real contact
   bool contact_check = true;         // flat: stance force only while the foot touches the ground
   bool swing_ff = true;              // swing-leg feedforward (Di Carlo et al. eq. 2)
   double f_max = 0.0;                // [N] MPC normal force cap (0 = what the motors hold)
   bool force_stats = false;          // compare MPC ground forces with the simulator's
   bool wbic = false;                 // whole-body impulse control on the MPC forces
-  bool leg_dyn = false;              // leg inverse dynamics on the MPC forces
   bool motor_pd = false;             // swing law stiffness / damping in the motors (MIT kp / kd)
   double wbic_task_kp = 100.0, wbic_task_kd = 10.0;  // all WBIC tasks (paper Table I)
   // Joint PD on the WBIC joint commands (hip kd x 10/3, as the paper). It runs in the motors
@@ -59,14 +52,6 @@ struct Options {
   double wbic_xy_err = 0.02;          // [m] body xy error seen by the WBIC position task
   bool sensed_contact = false;       // contact from motor torques + IMU instead of simulator data
   double noise_scale = 1.0;          // sensor noise multiplier for the estimator
-  double standoff = 0.16;            // stairs: min front-foot gap ahead of the CoM
-  double pitch_gain = 1.0, pitch_limit = 0.45, height_offset = -0.12, height_offset_down = -0.12, seek = 0.0;
-  bool torque_aware = false;         // stairs: joint torque limits inside the MPC
-  double torque_margin = 0.9;
-  bool gate_lift = false;            // also wait for a centered, loaded stance before each lift
-  double shift_tol = 0.035;          // [m] CoM-to-support-centroid distance allowed before a lift
-  double thigh_budget = 0.0;         // [N m] thigh torque budget for the MPC force bound (0 = off)
-  double stair_pos_weight = 300.0;    // MPC x / y position weight on stairs (CoM over the support)
   double standup = 0.0;               // [s] > 0: start crouched and rise by joint PD in this time
   double crouch_deg = 135.0;          // knee angle phi of the crouched start (<= 140 soft limit)
   // Real controller timing: run the controller every 1000 / control_hz physics ticks and
@@ -86,9 +71,6 @@ Gait ResolveGait(const std::string& name) {
   if (name == "pronk") return Gait::Pronk();
   if (name == "walk") return Gait::Walk();
   if (name == "gallop") return Gait::Gallop();
-  if (name == "stair_trot") return Gait::StairTrot();
-  if (name == "stair_walk") return Gait::StairWalk();
-  if (name == "stair_crawl") return Gait::StairCrawl();
   throw std::runtime_error("unknown gait: " + name);
 }
 
@@ -111,19 +93,11 @@ Options ParseArgs(int argc, char** argv) {
     else if (a == "--torque-scale") o.torque_scale = std::atof(next());
     else if (a == "--motor-caps") o.motor_caps = true;
     else if (a == "--knee-csv") o.knee_csv = next();
-    else if (a == "--stair-pitch-weight") o.stair_pitch_weight = std::atof(next());
-    else if (a == "--stair-roll-weight") o.stair_roll_weight = std::atof(next());
-    else if (a == "--stair-pos-weight") o.stair_pos_weight = std::atof(next());
-    else if (a == "--thigh-budget") o.thigh_budget = std::atof(next());
-    else if (a == "--tread-margin") o.tread_margin = std::atof(next());
-    else if (a == "--stair-clearance") o.stair_clearance = std::atof(next());
-    else if (a == "--no-gating") o.contact_gating = false;
     else if (a == "--no-contact-check") o.contact_check = false;
     else if (a == "--no-swing-ff") o.swing_ff = false;
     else if (a == "--f-max") o.f_max = std::atof(next());
     else if (a == "--force-stats") o.force_stats = true;
     else if (a == "--wbic") o.wbic = true;
-    else if (a == "--leg-dyn") o.leg_dyn = true;
     else if (a == "--motor-pd") o.motor_pd = true;
     else if (a == "--wbic-task-kp") o.wbic_task_kp = std::atof(next());
     else if (a == "--wbic-task-kd") o.wbic_task_kd = std::atof(next());
@@ -131,32 +105,21 @@ Options ParseArgs(int argc, char** argv) {
     else if (a == "--wbic-joint-kd") o.wbic_joint_kd = std::atof(next());
     else if (a == "--seed") o.seed = std::atoi(next());
     else if (a == "--wbic-xy-err") o.wbic_xy_err = std::atof(next());
-    else if (a == "--gate-lift") o.gate_lift = true;
-    else if (a == "--torque-aware") o.torque_aware = true;
-    else if (a == "--standoff") o.standoff = std::atof(next());
     else if (a == "--sensed-contact") o.sensed_contact = true;
     else if (a == "--noise-scale") o.noise_scale = std::atof(next());
-    else if (a == "--seek") o.seek = std::atof(next());
-    else if (a == "--pitch-gain") o.pitch_gain = std::atof(next());
-    else if (a == "--pitch-limit") o.pitch_limit = std::atof(next());
-    else if (a == "--height-offset") o.height_offset = o.height_offset_down = std::atof(next());
-    else if (a == "--height-offset-down") o.height_offset_down = std::atof(next());
     else if (a == "--standup") o.standup = std::atof(next());
     else if (a == "--crouch-deg") o.crouch_deg = std::atof(next());
-    else if (a == "--torque-margin") o.torque_margin = std::atof(next());
-    else if (a == "--shift-tol") o.shift_tol = std::atof(next());
     else if (a == "--control-hz") o.control_hz = std::atof(next());
     else if (a == "--delay-ms") o.delay_ms = std::atof(next());
     else throw std::runtime_error("unknown argument " + a);
   }
   const std::vector<std::string> valid_gaits = {
-      "stand", "trot", "flying_trot", "bound", "pace", "pronk", "walk", "gallop",
-      "stair_trot", "stair_walk", "stair_crawl"};
+      "stand", "trot", "flying_trot", "bound", "pace", "pronk", "walk", "gallop"};
   bool valid = false;
   for (const auto& g : valid_gaits) {
     if (o.gait == g) { valid = true; break; }
   }
-  if (!valid) throw std::runtime_error("--gait: stand|trot|flying_trot|bound|pace|pronk|walk|gallop|stair_trot|stair_walk|stair_crawl");
+  if (!valid) throw std::runtime_error("--gait: stand|trot|flying_trot|bound|pace|pronk|walk|gallop");
   if (o.headless && o.duration <= 0) o.duration = 10.0;
   if (o.crouch_deg > -kKneeSoftFoldQ * 180.0 / M_PI + 0.01 || o.crouch_deg < 70.0)
     throw std::runtime_error("--crouch-deg: 70 .. 140 (knee fold soft limit)");
@@ -274,19 +237,9 @@ class Simulation {
     cfg.mpc.mass = mass;
     mass_ = mass;
     cfg.mpc.inertia_body = MpcParams::BoxInertia(mass, 0.70, 0.34, 0.28);
-    terrain_ = std::make_unique<Terrain>(m_, d_);
-    if (!terrain_->flat()) {  // hold the body level sideways and follow the slope
-      cfg.mpc.state_weights[0] = opt.stair_roll_weight;
-      cfg.mpc.state_weights[1] = opt.stair_pitch_weight;
-      cfg.mpc.state_weights[3] = cfg.mpc.state_weights[4] = opt.stair_pos_weight;
-      cfg.mpc.f_min = 0.0;  // crawl gaits unload a leg completely before lifting it
-    }
-    cfg.stair.tread_margin = opt.tread_margin;
-    cfg.stair.clearance = opt.stair_clearance;
     cfg.contact_check = opt.contact_check;
     cfg.swing_feedforward = opt.swing_ff;
     cfg.use_wbic = opt.wbic;
-    cfg.leg_dynamics = opt.leg_dyn;
     cfg.motor_pd = opt.motor_pd;
     // A frame computed at tick k acts on ticks k + delay .. k + delay + ctrl_every_ - 1.
     cfg.motor_lead = opt.delay_ms * 1e-3 + 0.5 * (ctrl_every_ - 1) * m_->opt.timestep;
@@ -297,24 +250,6 @@ class Simulation {
     cfg.wbic.joint_kd = Vec3(opt.wbic_joint_kd * 10.0 / 3.0, opt.wbic_joint_kd, opt.wbic_joint_kd);
     cfg.wbic.mu = cfg.mpc.mu;
     cfg.wbic.max_body_xy_err = opt.wbic_xy_err;
-    cfg.stair.contact_gating = opt.contact_gating;
-    cfg.stair.gate_lift = opt.gate_lift;
-    cfg.stair.shift_tolerance = opt.shift_tol;
-    cfg.stair.thigh_torque_budget = opt.thigh_budget > 0.0 ? opt.thigh_budget : 1e9;
-    cfg.stair.torque_aware = opt.torque_aware;
-    cfg.stair.standoff_min = opt.standoff;
-    cfg.stair.seek_kp = opt.seek;
-    cfg.stair.pitch_gain = opt.pitch_gain;
-    cfg.stair.pitch_limit = opt.pitch_limit;
-    cfg.stair.height_offset = opt.height_offset;
-    cfg.stair.height_offset_down = opt.height_offset_down;
-    cfg.stair.torque_margin = opt.torque_margin;
-    cfg.stair.leg_model = [this](int leg, const Vec3& foot, Mat3* J, Vec3* limit) {
-      Vec3 q;
-      if (!robot_->LegAt(leg, foot, J, &q)) return false;
-      *limit = actuators_->StaticLegLimit(q);
-      return true;
-    };
     // f_max: the largest vertical foot force every leg can hold in the standing pose
     // within its joint torque limits (the hip roll motor binds first on this robot).
     const RobotState stand = robot_->Read();
@@ -329,7 +264,7 @@ class Simulation {
     }
     if (opt.f_max > 0.0) cfg.mpc.f_max = opt.f_max;
     f_max_ = cfg.mpc.f_max;
-    controller_ = std::make_unique<LocomotionController>(cfg, stand, terrain_.get());
+    controller_ = std::make_unique<LocomotionController>(cfg, stand);
     controller_->SetCommand({0, 0, 0});
     if (const char* path = std::getenv("MPC_LOG")) log_ = std::make_unique<CsvLog>(m_, path);
     const char* legs[kNumLegs] = {"FR", "FL", "RR", "RL"};
@@ -471,8 +406,6 @@ class Simulation {
     if (opt_.force_stats) AccumulateForces(s);
     ++tick_;
     last_ = s;
-    max_x_ = std::max(max_x_, s.com.x());
-    max_z_ = std::max(max_z_, s.com.z());
     return s.com.z() > 0.10 && std::abs(s.rpy.x()) < 0.8 && std::abs(s.rpy.y()) < 0.9;
   }
 
@@ -572,7 +505,6 @@ class Simulation {
   }
 
   // Motor-side load per joint type over the whole run, against the manuals.
-  // Stair progress: how far and how high the CoM got, against the terrain.
   void PrintContactSummary() const {
     if (!estimator_) return;
     const double n = confusion_[0] + confusion_[1] + confusion_[2] + confusion_[3];
@@ -583,25 +515,12 @@ class Simulation {
                 100.0 * confusion_[2] / n);
   }
 
-  void PrintCourseSummary() const {
-    if (terrain_->flat()) {
-      if (!opt_.contact_check) return;
-      const auto& late = controller_->late_ticks();
-      std::printf("contact check: stance without ground contact FR %.2f s, FL %.2f s, RR %.2f s, "
-                  "RL %.2f s\n", late[0] * 0.001, late[1] * 0.001, late[2] * 0.001, late[3] * 0.001);
-      return;
-    }
-    const double top = terrain_->TopHeight();
-    const double edge_first = terrain_->edges().front(), edge_last = terrain_->edges().back();
-    int risers_cleared = 0;
-    for (double e : terrain_->edges())
-      if (max_x_ > e + 0.15 && terrain_->Height(e + 0.01) > terrain_->Height(e - 0.01)) ++risers_cleared;
-    std::printf("course: terrain top %.2f m, stairs span x=%.2f..%.2f m | CoM reached x=%.2f m, "
-                "z=%.2f m (top %s), risers climbed: %d\n",
-                top, edge_first, edge_last, max_x_, max_z_,
-                max_z_ > top + 0.20 ? "REACHED" : "not reached", risers_cleared);
-    std::printf("gait clock: waited %.1f s for contact/weight shift, %d early touchdowns\n",
-                controller_->hold_ticks() * 0.001, controller_->early_touchdowns());
+  // Scheduled stance time each foot spent off the ground (flat-ground contact check).
+  void PrintLateContactSummary() const {
+    if (!opt_.contact_check) return;
+    const auto& late = controller_->late_ticks();
+    std::printf("contact check: stance without ground contact FR %.2f s, FL %.2f s, RR %.2f s, "
+                "RL %.2f s\n", late[0] * 0.001, late[1] * 0.001, late[2] * 0.001, late[3] * 0.001);
   }
 
   void PrintActuatorSummary() const {
@@ -718,7 +637,6 @@ class Simulation {
   std::array<long, kNumLegs> stance_ticks_{};
   std::unique_ptr<MujocoRobot> robot_;
   std::unique_ptr<LocomotionController> controller_;
-  std::unique_ptr<Terrain> terrain_;
   std::unique_ptr<ActuatorModel> actuators_;
   std::unique_ptr<ContactEstimator> estimator_;
   Vec12 tau_applied_ = Vec12::Zero();
@@ -730,7 +648,6 @@ class Simulation {
     double vx = 0, vx_sq = 0, roll_sq = 0, pitch_sq = 0, z = 0, z_sq = 0, tau_peak = 0;
   } trk_;
   long confusion_[4] = {0, 0, 0, 0};  // [2 * truth + estimate] ticks per foot
-  double max_x_ = -1e9, max_z_ = -1e9;
   struct KneeEvent {
     double t = 0.0;
     int leg = -1;
@@ -751,7 +668,7 @@ int RunHeadless(Simulation& sim, double duration) {
     if (!sim.Step()) {
       sim.Print();
       std::printf("FALLEN at t=%.3f s\n", sim.d()->time);
-      sim.PrintCourseSummary();
+      sim.PrintLateContactSummary();
       sim.PrintContactSummary();
       sim.PrintForceSummary();
       sim.PrintActuatorSummary();
@@ -764,7 +681,7 @@ int RunHeadless(Simulation& sim, double duration) {
       std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
   std::printf("Finished %.1f s of simulation in %.2f s wall (%.1fx real time)\n", duration, wall,
               duration / wall);
-  sim.PrintCourseSummary();
+  sim.PrintLateContactSummary();
   sim.PrintContactSummary();
   sim.PrintForceSummary();
   sim.PrintActuatorSummary();

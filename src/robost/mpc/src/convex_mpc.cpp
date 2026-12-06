@@ -168,9 +168,7 @@ MpcSolution ConvexMpc::Solve(const MpcProblem& problem) const {
   P.setFromTriplets(trip.begin(), trip.end());
 
   // Friction cone + normal force bounds.
-  const int n_cone = 5 * kNumLegs * k;
-  const bool torque_rows = !problem.torque_bound.empty();
-  const int n_con = n_cone + (torque_rows ? 3 * kNumLegs * k : 0);
+  const int n_con = 5 * kNumLegs * k;
   const double mu = params_.mu;
   Eigen::VectorXd lo(n_con), hi(n_con);
   trip.clear();
@@ -184,24 +182,10 @@ MpcSolution ConvexMpc::Solve(const MpcProblem& problem) const {
       trip.emplace_back(row + 2, col + 1, 1.0); trip.emplace_back(row + 2, col + 2, -mu);
       trip.emplace_back(row + 3, col + 1, 1.0); trip.emplace_back(row + 3, col + 2, mu);
       trip.emplace_back(row + 4, col + 2, 1.0);
-      const double f_max = problem.fz_max.cols() > i ? problem.fz_max(leg, i) : params_.f_max;
+      const double f_max = params_.f_max;
       lo.segment<5>(row) << -OSQP_INFTY, 0.0, -OSQP_INFTY, 0.0, stance * std::min(params_.f_min, f_max);
       hi.segment<5>(row) << 0.0, OSQP_INFTY, 0.0, OSQP_INFTY, stance * f_max;
     }
-  }
-  if (torque_rows) {
-    for (int i = 0; i < k; ++i)
-      for (int leg = 0; leg < kNumLegs; ++leg) {
-        const JointTorqueBound& b = problem.torque_bound[i][leg];
-        const int col = i * nu + 3 * leg;
-        for (int r = 0; r < 3; ++r) {
-          const int row = n_cone + (i * kNumLegs + leg) * 3 + r;
-          for (int c = 0; c < 3; ++c)
-            if (b.G(r, c) != 0.0) trip.emplace_back(row, col + c, b.G(r, c));
-          lo(row) = b.lo(r);
-          hi(row) = b.hi(r);
-        }
-      }
   }
   SpMat A_con(n_con, n_var);
   A_con.setFromTriplets(trip.begin(), trip.end());

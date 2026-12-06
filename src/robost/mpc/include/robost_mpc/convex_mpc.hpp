@@ -52,25 +52,12 @@ struct MpcParams {
   static Mat3 BoxInertia(double mass, double length, double width, double height);
 };
 
-// Joint torque limits of one leg as a linear bound on its ground reaction force:
-// lo <= G f <= hi, with G = -J^T (tau = -J^T f + bias).
-struct JointTorqueBound {
-  Mat3 G = Mat3::Zero();
-  Vec3 lo = Vec3::Constant(-1e30);
-  Vec3 hi = Vec3::Constant(1e30);
-};
-
 struct MpcProblem {
   Vec12 x0;                                    // measured state
   Eigen::Matrix<double, 12, Eigen::Dynamic> x_ref;  // column n = desired x[n+1]
   FootArray r_foot;                            // foot position minus CoM (world)
   std::vector<FootArray> r_foot_steps;         // per-horizon-step foot position minus CoM (world)
   Eigen::Matrix<int, kNumLegs, Eigen::Dynamic> contact;  // 1 = stance at step n
-  // Optional per-leg, per-step upper bound on the normal force [N]. Empty: use
-  // MpcParams::f_max everywhere.
-  Eigen::Matrix<double, kNumLegs, Eigen::Dynamic> fz_max;
-  // Optional joint torque limits per horizon step and leg. Empty: not constrained.
-  std::vector<std::array<JointTorqueBound, kNumLegs>> torque_bound;
 };
 
 struct MpcSolution {
