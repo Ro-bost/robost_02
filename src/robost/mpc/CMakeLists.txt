@@ -61,6 +61,7 @@ add_library(robost_mpc_core
   src/contact_estimator.cpp
   src/convex_mpc.cpp
   src/mujoco_robot.cpp
+  src/state_estimator.cpp
   src/wbic.cpp
   src/locomotion_controller.cpp)
 target_include_directories(robost_mpc_core PUBLIC include)

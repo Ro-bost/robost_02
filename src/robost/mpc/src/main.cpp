@@ -19,6 +19,7 @@
 #include "robost_mpc/contact_estimator.hpp"
 #include "robost_mpc/locomotion_controller.hpp"
 #include "robost_mpc/mujoco_robot.hpp"
+#include "robost_mpc/state_estimator.hpp"
 
 #ifdef ROBOST_MPC_WITH_VIEWER
 #include <GLFW/glfw3.h>
@@ -50,7 +51,11 @@ struct Options {
   double wbic_joint_kp = 0.0, wbic_joint_kd = 0.0;
   int seed = 0;                      // > 0: random push of the base at gait start
   double wbic_xy_err = 0.02;          // [m] body xy error seen by the WBIC position task
-  bool sensed_contact = false;       // contact from motor torques + IMU instead of simulator data
+  // What the controller sees. By default only what the robot has: IMU orientation / angular
+  // velocity / acceleration and the joint encoders (simulator values), with foot contact
+  // from the contact estimator and body position / velocity from the state estimator.
+  bool true_contact = false;         // simulator contact forces instead of the contact estimator
+  bool true_state = false;           // simulator body position / velocity instead of the estimator
   double noise_scale = 1.0;          // sensor noise multiplier for the estimator
   double standup = 0.0;               // [s] > 0: start crouched and rise by joint PD in this time
   double crouch_deg = 135.0;          // knee angle phi of the crouched start (<= 140 soft limit)
@@ -105,7 +110,8 @@ Options ParseArgs(int argc, char** argv) {
     else if (a == "--wbic-joint-kd") o.wbic_joint_kd = std::atof(next());
     else if (a == "--seed") o.seed = std::atoi(next());
     else if (a == "--wbic-xy-err") o.wbic_xy_err = std::atof(next());
-    else if (a == "--sensed-contact") o.sensed_contact = true;
+    else if (a == "--true-contact") o.true_contact = true;
+    else if (a == "--true-state") o.true_state = true;
     else if (a == "--noise-scale") o.noise_scale = std::atof(next());
     else if (a == "--standup") o.standup = std::atof(next());
     else if (a == "--crouch-deg") o.crouch_deg = std::atof(next());
@@ -222,7 +228,7 @@ class Simulation {
         m_, dof, act, opt.knee_csv, opt.motor_caps ? JointCaps::kMotor : JointCaps::kUrdf,
         opt.torque_scale);
 
-    if (opt.sensed_contact) {
+    if (!opt.true_contact) {
       SensorNoise noise;
       noise.scale = opt.noise_scale;
       Eigen::VectorXd damping = Eigen::Map<const Eigen::VectorXd>(m_->dof_damping, m_->nv);
@@ -265,6 +271,15 @@ class Simulation {
     if (opt.f_max > 0.0) cfg.mpc.f_max = opt.f_max;
     f_max_ = cfg.mpc.f_max;
     controller_ = std::make_unique<LocomotionController>(cfg, stand);
+    if (!opt.true_state) {
+      const int foot = mj_name2id(m_, mjOBJ_BODY, "FR_foot");
+      for (int g = 0; g < m_->ngeom; ++g)
+        if (m_->geom_bodyid[g] == foot && m_->geom_type[g] == mjGEOM_SPHERE)
+          foot_radius_ = m_->geom_size[3 * g];
+      StateEstimatorParams sp;
+      for (int leg = 0; leg < kNumLegs; ++leg) sp.ground_z += stand.foot_world[leg].z() / kNumLegs;
+      state_est_ = std::make_unique<StateEstimator>(sp, m_->opt.timestep);
+    }
     controller_->SetCommand({0, 0, 0});
     if (const char* path = std::getenv("MPC_LOG")) log_ = std::make_unique<CsvLog>(m_, path);
     const char* legs[kNumLegs] = {"FR", "FL", "RR", "RL"};
@@ -338,6 +353,52 @@ class Simulation {
     return c;
   }
 
+  // The state the controller gets: `s` with the body position / velocity replaced by the
+  // state estimator's (IMU acceleration + leg kinematics + estimated contact). Orientation,
+  // angular velocity and joint state are sensor values; the CoM, foot positions and foot
+  // velocities shift with the estimated body (they follow from it and the encoders).
+  RobotState Sensed(const RobotState& s) {
+    if (!state_est_) return s;
+    // The foot is a ball on the calf: in stance it rolls, so its center (the foot site)
+    // moves at w_calf x (0, 0, r). The contact point below it is what stands still.
+    FootArray rel, rel_vel;
+    for (int leg = 0; leg < kNumLegs; ++leg) {
+      mjtNum v6[6];
+      mj_objectVelocity(m_, d_, mjOBJ_BODY, foot_body_[leg], v6, 0);  // [angular; linear], world
+      const Vec3 w_foot(v6[0], v6[1], v6[2]);  // gyro + encoders
+      rel[leg] = s.foot_world[leg] - s.pos;              // R and the encoders
+      rel_vel[leg] = s.foot_vel_world[leg] - s.vel_world +  // w x r + R J qd
+                     w_foot.cross(Vec3(0.0, 0.0, -foot_radius_));
+    }
+    const Vec3 acc(d_->qacc[0], d_->qacc[1], d_->qacc[2]);  // IMU, world frame, last step
+    state_est_->Update(acc, rel, rel_vel, s.foot_force, controller_->stance(), s.pos);
+    RobotState e = s;
+    const Vec3 dp = state_est_->pos() - s.pos, dv = state_est_->vel() - s.vel_world;
+    e.pos += dp;
+    e.com += dp;
+    e.vel_world = state_est_->vel();
+    e.qvel.head<3>() += dv;
+    for (int leg = 0; leg < kNumLegs; ++leg) {
+      e.foot_world[leg] += dp;
+      e.foot_vel_world[leg] += dv;
+    }
+    if (tick_ > offset_ + kStandTicks) {
+      ++est_.n;
+      est_.vel_sq += dv.cwiseAbs2();
+      est_.z_sq += dp.z() * dp.z();
+      est_.xy_drift = dp.head<2>().norm();
+    }
+    return e;
+  }
+
+  void PrintEstimatorSummary() const {
+    if (!state_est_ || est_.n == 0) return;
+    const Vec3 v = (est_.vel_sq / est_.n).cwiseSqrt();
+    std::printf("state estimator vs simulator: velocity error rms x %.3f y %.3f z %.3f m/s, "
+                "height error rms %.1f mm, xy drift at end %.0f mm\n",
+                v.x(), v.y(), v.z(), 1e3 * std::sqrt(est_.z_sq / est_.n), 1e3 * est_.xy_drift);
+  }
+
   // Joint angles and speeds now, controller order: what each motor's own encoder reads.
   void JointState(Vec12* q, Vec12* qd) const {
     for (int leg = 0; leg < kNumLegs; ++leg)
@@ -387,10 +448,11 @@ class Simulation {
         s.foot_force[leg] = fz[leg];
       }
     }
+    const RobotState sc = Sensed(s);  // the controller's view; `s` stays the ground truth
     // --control-hz / --delay-ms: the controller runs at its own rate, its frames arrive
     // late; the motors run each frame's PD from the current joint state.
     if (tick_ % ctrl_every_ == 0)
-      held_ = ctrl_tick < 0 ? StandUpCommand(s) : controller_->Update(ctrl_tick, s);
+      held_ = ctrl_tick < 0 ? StandUpCommand(sc) : controller_->Update(ctrl_tick, sc);
     pending_.push_back(held_);
     const JointCommand frame = pending_.front();
     pending_.pop_front();
@@ -639,6 +701,13 @@ class Simulation {
   std::unique_ptr<LocomotionController> controller_;
   std::unique_ptr<ActuatorModel> actuators_;
   std::unique_ptr<ContactEstimator> estimator_;
+  std::unique_ptr<StateEstimator> state_est_;
+  double foot_radius_ = 0.0;  // [m] foot sphere
+  struct {
+    long n = 0;
+    Vec3 vel_sq = Vec3::Zero();
+    double z_sq = 0.0, xy_drift = 0.0;
+  } est_;
   Vec12 tau_applied_ = Vec12::Zero();
   int ctrl_every_ = 1;           // physics ticks per controller call (--control-hz)
   JointCommand held_;               // last controller frames (zero-order hold)
@@ -670,6 +739,7 @@ int RunHeadless(Simulation& sim, double duration) {
       std::printf("FALLEN at t=%.3f s\n", sim.d()->time);
       sim.PrintLateContactSummary();
       sim.PrintContactSummary();
+      sim.PrintEstimatorSummary();
       sim.PrintForceSummary();
       sim.PrintActuatorSummary();
       sim.PrintTrackingSummary();
@@ -683,6 +753,7 @@ int RunHeadless(Simulation& sim, double duration) {
               duration / wall);
   sim.PrintLateContactSummary();
   sim.PrintContactSummary();
+  sim.PrintEstimatorSummary();
   sim.PrintForceSummary();
   sim.PrintActuatorSummary();
   sim.PrintTrackingSummary();
