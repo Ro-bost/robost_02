@@ -158,11 +158,12 @@ WbicOutput Wbic::Compute(const RobotState& s, const std::array<bool, kNumLegs>& 
   if (nc > 0) tau_full -= Jc.transpose() * fc;
   for (size_t i = 0; i < legs.size(); ++i) out.forces.segment<3>(3 * legs[i]) = fc.segment<3>(3 * i);
 
-  // Joint PD on q_cmd = q + dq (eq. 24) and qd_cmd.
+  // Joint commands q_cmd = q + dq (eq. 24) and qd_cmd for the motors' PD.
   for (int j = 0; j < 12; ++j) {
     const int v = s.dof[j];
-    out.tau(j) = tau_full(v) + params_.joint_kp(j % 3) * dq(v) +
-                 params_.joint_kd(j % 3) * (qd_cmd(v) - s.qvel(v));
+    out.tau(j) = tau_full(v);
+    out.dq(j) = dq(v);
+    out.qd_cmd(j) = qd_cmd(v);
   }
   return out;
 }

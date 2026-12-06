@@ -50,9 +50,10 @@ struct Options {
   bool force_stats = false;          // compare MPC ground forces with the simulator's
   bool wbic = false;                 // whole-body impulse control on the MPC forces
   bool leg_dyn = false;              // leg inverse dynamics on the MPC forces
+  bool motor_pd = false;             // swing law stiffness / damping in the motors (MIT kp / kd)
   double wbic_task_kp = 100.0, wbic_task_kd = 10.0;  // all WBIC tasks (paper Table I)
-  // Joint PD on the WBIC joint commands (hip kd x 10/3, as the paper). Off by default: the
-  // paper's 40 kHz joint loop emulated at 1 kHz saturated the motors and destabilized gaits.
+  // Joint PD on the WBIC joint commands (hip kd x 10/3, as the paper). It runs in the motors
+  // (MIT frames) on every physics tick, from the latest joint state. Off by default.
   double wbic_joint_kp = 0.0, wbic_joint_kd = 0.0;
   int seed = 0;                      // > 0: random push of the base at gait start
   double wbic_xy_err = 0.02;          // [m] body xy error seen by the WBIC position task
@@ -69,8 +70,9 @@ struct Options {
   double standup = 0.0;               // [s] > 0: start crouched and rise by joint PD in this time
   double crouch_deg = 135.0;          // knee angle phi of the crouched start (<= 140 soft limit)
   // Real controller timing: run the controller every 1000 / control_hz physics ticks and
-  // hold its torques in between (zero-order hold), applied delay_ms after they are computed
-  // (CAN state age + command transport). Torque only: no motor-side PD between frames.
+  // hold its MIT frames in between (zero-order hold), applied delay_ms after they are
+  // computed (CAN state age + command transport). The motors evaluate each frame's PD
+  // (tau_ff + kp (q_des - q) + kd (qd_des - qd)) on every physics tick from the latest state.
   double control_hz = 1000.0;
   double delay_ms = 0.0;
 };
@@ -122,6 +124,7 @@ Options ParseArgs(int argc, char** argv) {
     else if (a == "--force-stats") o.force_stats = true;
     else if (a == "--wbic") o.wbic = true;
     else if (a == "--leg-dyn") o.leg_dyn = true;
+    else if (a == "--motor-pd") o.motor_pd = true;
     else if (a == "--wbic-task-kp") o.wbic_task_kp = std::atof(next());
     else if (a == "--wbic-task-kd") o.wbic_task_kd = std::atof(next());
     else if (a == "--wbic-joint-kp") o.wbic_joint_kp = std::atof(next());
@@ -240,7 +243,7 @@ class Simulation {
   Simulation(mjModel* m, const Options& opt) : m_(m), opt_(opt) {
     m_->opt.timestep = 0.001;  // 1000 Hz physics
     ctrl_every_ = std::max(1, int(std::lround(1.0 / (opt.control_hz * m_->opt.timestep))));
-    pending_.assign(size_t(std::lround(opt.delay_ms * 1e-3 / m_->opt.timestep)), Vec12::Zero());
+    pending_.assign(size_t(std::lround(opt.delay_ms * 1e-3 / m_->opt.timestep)), JointCommand());
     d_ = mj_makeData(m_);
     const int key = mj_name2id(m_, mjOBJ_KEY, "stand");
     if (key >= 0) mj_resetDataKeyframe(m_, d_, key);
@@ -284,6 +287,10 @@ class Simulation {
     cfg.swing_feedforward = opt.swing_ff;
     cfg.use_wbic = opt.wbic;
     cfg.leg_dynamics = opt.leg_dyn;
+    cfg.motor_pd = opt.motor_pd;
+    // A frame computed at tick k acts on ticks k + delay .. k + delay + ctrl_every_ - 1.
+    cfg.motor_lead = opt.delay_ms * 1e-3 + 0.5 * (ctrl_every_ - 1) * m_->opt.timestep;
+    cfg.knee_ratio = [this](double q) { return actuators_->KneeRatio(q); };
     cfg.wbic.kp_body_ori = cfg.wbic.kp_body_pos = cfg.wbic.kp_foot = opt.wbic_task_kp;
     cfg.wbic.kd_body_ori = cfg.wbic.kd_body_pos = cfg.wbic.kd_foot = opt.wbic_task_kd;
     cfg.wbic.joint_kp = Vec3::Constant(opt.wbic_joint_kp);
@@ -376,22 +383,34 @@ class Simulation {
 
   // Joint PD along a smoothstep from the crouch to the standing pose, with each leg
   // carrying a quarter of the weight as feedforward (stance convention: -J^T f + bias).
-  Vec12 StandUpTorque(const RobotState& s) const {
+  // The PD runs in the motors (MIT frames).
+  JointCommand StandUpCommand(const RobotState& s) const {
     const double x = std::min(tick_ * m_->opt.timestep / opt_.standup, 1.0);
     const double blend = x * x * (3.0 - 2.0 * x), rate = 6.0 * x * (1.0 - x) / opt_.standup;
     const Vec3 weight(0.0, 0.0, mass_ * 9.81 / kNumLegs);
-    Vec12 tau;
+    JointCommand c;
+    c.kp.setConstant(kStandUpKp);
+    c.kd.setConstant(kStandUpKd);
     for (int leg = 0; leg < kNumLegs; ++leg) {
-      const Vec3 ff = -s.J_leg[leg].transpose() * weight + s.leg_bias[leg];
+      c.tau_ff.segment<3>(3 * leg) = -s.J_leg[leg].transpose() * weight + s.leg_bias[leg];
       for (int j = 0; j < 3; ++j) {
-        const int i = 3 * leg + j, dof = robot_->dof(leg, j);
-        const double q = d_->qpos[m_->jnt_qposadr[m_->dof_jntid[dof]]];
+        const int i = 3 * leg + j;
         const double span = q_stand_(i) - q_crouch_(i);
-        tau(i) = kStandUpKp * (q_crouch_(i) + blend * span - q) +
-                 kStandUpKd * (rate * span - d_->qvel[dof]) + ff(j);
+        c.q_des(i) = q_crouch_(i) + blend * span;
+        c.qd_des(i) = rate * span;
       }
     }
-    return tau;
+    return c;
+  }
+
+  // Joint angles and speeds now, controller order: what each motor's own encoder reads.
+  void JointState(Vec12* q, Vec12* qd) const {
+    for (int leg = 0; leg < kNumLegs; ++leg)
+      for (int j = 0; j < 3; ++j) {
+        const int dof = robot_->dof(leg, j);
+        (*q)(3 * leg + j) = d_->qpos[m_->jnt_qposadr[m_->dof_jntid[dof]]];
+        (*qd)(3 * leg + j) = d_->qvel[dof];
+      }
   }
 
   bool Step() {
@@ -433,12 +452,16 @@ class Simulation {
         s.foot_force[leg] = fz[leg];
       }
     }
-    // --control-hz / --delay-ms: the controller runs at its own rate, its torques arrive late.
+    // --control-hz / --delay-ms: the controller runs at its own rate, its frames arrive
+    // late; the motors run each frame's PD from the current joint state.
     if (tick_ % ctrl_every_ == 0)
-      held_ = ctrl_tick < 0 ? StandUpTorque(s) : controller_->Update(ctrl_tick, s);
+      held_ = ctrl_tick < 0 ? StandUpCommand(s) : controller_->Update(ctrl_tick, s);
     pending_.push_back(held_);
-    const Vec12 tau_cmd = pending_.front();
+    const JointCommand frame = pending_.front();
     pending_.pop_front();
+    Vec12 q_now, qd_now;
+    JointState(&q_now, &qd_now);
+    const Vec12 tau_cmd = frame.Torque(q_now, qd_now);
     if (ctrl_tick > kStandTicks + 1000) Track(s);
     TrackKneeFold(s);
     tau_applied_ = actuators_->Apply(d_, tau_cmd);
@@ -655,9 +678,12 @@ class Simulation {
   void PrintTrackingSummary() const {
     if (trk_.n == 0) return;
     const double n = double(trk_.n), vx = trk_.vx / n, z = trk_.z / n;
-    std::printf("timing: control %.0f Hz, delay %.1f ms | vx mean %.3f (cmd %.2f) std %.3f m/s | "
+    std::printf("timing: control %.0f Hz, delay %.1f ms, motor PD %s | vx mean %.3f (cmd %.2f) std %.3f m/s | "
                 "roll rms %.2f pitch rms %.2f deg | height %.3f std %.4f m | |tau| peak %.1f N m\n",
-                opt_.control_hz, opt_.delay_ms, vx, opt_.cmd.vx,
+                opt_.control_hz, opt_.delay_ms,
+                opt_.motor_pd || (opt_.wbic && opt_.wbic_joint_kp + opt_.wbic_joint_kd > 0.0)
+                    ? "on" : "off",
+                vx, opt_.cmd.vx,
                 std::sqrt(std::max(0.0, trk_.vx_sq / n - vx * vx)),
                 std::sqrt(trk_.roll_sq / n) * 180 / M_PI, std::sqrt(trk_.pitch_sq / n) * 180 / M_PI,
                 z, std::sqrt(std::max(0.0, trk_.z_sq / n - z * z)), trk_.tau_peak);
@@ -697,8 +723,8 @@ class Simulation {
   std::unique_ptr<ContactEstimator> estimator_;
   Vec12 tau_applied_ = Vec12::Zero();
   int ctrl_every_ = 1;           // physics ticks per controller call (--control-hz)
-  Vec12 held_ = Vec12::Zero();   // last controller torques (zero-order hold)
-  std::deque<Vec12> pending_;    // torques on their way to the motors (--delay-ms)
+  JointCommand held_;               // last controller frames (zero-order hold)
+  std::deque<JointCommand> pending_;  // frames on their way to the motors (--delay-ms)
   struct {
     long n = 0;
     double vx = 0, vx_sq = 0, roll_sq = 0, pitch_sq = 0, z = 0, z_sq = 0, tau_peak = 0;

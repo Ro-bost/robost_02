@@ -38,7 +38,14 @@ void LocomotionController::SetGait(const Gait& gait, long tick) {
   gait_start_tick_ = ((tick + n - 1) / n) * n - phase0 * n;
 }
 
-Vec12 LocomotionController::Update(long tick, const RobotState& s) {
+void LocomotionController::GainCap(const Vec3& q_leg, Vec3* kp_max, Vec3* kd_max) const {
+  const double r = cfg_.knee_ratio ? cfg_.knee_ratio(q_leg(2)) : 1.0;
+  const Vec3 r2(1.0, 1.0, r * r);
+  *kp_max = kMitKpMax.cwiseProduct(r2);
+  *kd_max = kMitKdMax.cwiseProduct(r2);
+}
+
+JointCommand LocomotionController::Update(long tick, const RobotState& s) {
   auto position = [&]() {
     const long offset = stairs_ ? stairs_->clock_offset() : 0;
     const long rel = std::max(0L, tick - gait_start_tick_ - offset);
@@ -92,6 +99,7 @@ Vec12 LocomotionController::Update(long tick, const RobotState& s) {
   if (tick % cfg_.ticks_per_solve == 0 || (check && landed)) RunMpc(tick, segment_pos, s);
 
   Vec12 tau;
+  JointCommand motor;  // motor-side PD of the swing legs (motor_pd); tau_ff set at the end
   const Mat3 Rt = s.R.transpose();
   // Body acceleration of the MPC's single rigid body under the held forces (base origin
   // taken at the CoM): a = sum f / m + g, I w_dot = sum r x f - w x I w (world frame).
@@ -182,6 +190,26 @@ Vec12 LocomotionController::Update(long tick, const RobotState& s) {
         force += lambda * (a_ref - Jb_dot * s.qd_leg[leg]);
       }
       tau_leg = Jb.transpose() * force + s.leg_bias[leg];
+      if (cfg_.motor_pd) {
+        // The motors carry the diagonal of the swing law's joint stiffness and damping
+        // around the joint targets (linearized IK of the body-frame reference); the host
+        // keeps the rest: tau_ff = tau - (its PD part at the host's state).
+        Vec3 kp_j = (Jb.transpose() * kp.asDiagonal() * Jb).diagonal();
+        Vec3 kd_j = (Jb.transpose() * cfg_.swing_kd.asDiagonal() * Jb).diagonal();
+        Vec3 kp_max, kd_max;
+        const Vec3 q_leg = s.q_joint.segment<3>(3 * leg);
+        GainCap(q_leg, &kp_max, &kd_max);
+        kp_j = kp_j.cwiseMin(kp_max);
+        kd_j = kd_j.cwiseMin(kd_max);
+        const Mat3 J_inv =
+            Jb.transpose() * (Jb * Jb.transpose() + 1e-4 * Mat3::Identity()).inverse();
+        const Vec3 dq = J_inv * (p_ref - p_b), qd_des = J_inv * v_ref;
+        tau_leg -= kp_j.cwiseProduct(dq) + kd_j.cwiseProduct(qd_des - s.qd_leg[leg]);
+        motor.kp.segment<3>(3 * leg) = kp_j;
+        motor.kd.segment<3>(3 * leg) = kd_j;
+        motor.q_des.segment<3>(3 * leg) = q_leg + dq + cfg_.motor_lead * qd_des;
+        motor.qd_des.segment<3>(3 * leg) = qd_des;
+      }
       ref_pos[leg] = pos;
       ref_vel[leg] = vel;
       ref_acc[leg] = acc;
@@ -207,7 +235,8 @@ Vec12 LocomotionController::Update(long tick, const RobotState& s) {
       }
     }
   }
-  if (!cfg_.use_wbic) return tau;
+  motor.tau_ff = tau;
+  if (!cfg_.use_wbic) return motor;
 
   // WBIC tasks in priority order: body orientation, body position (CoM reference), swing feet.
   const WbicParams& wp = wbic_.params();
@@ -252,7 +281,19 @@ Vec12 LocomotionController::Update(long tick, const RobotState& s) {
     tasks.push_back(foot);
   }
   const WbicOutput w = wbic_.Compute(s, contact, forces_, tasks);
-  return w.qp_ok ? w.tau : tau;
+  if (!w.qp_ok) return motor;
+  // The joint PD on the WBIC joint commands (eq. 24) runs in the motors.
+  JointCommand out;
+  out.tau_ff = w.tau;
+  out.qd_des = w.qd_cmd;
+  out.q_des = s.q_joint + w.dq + cfg_.motor_lead * w.qd_cmd;
+  for (int leg = 0; leg < kNumLegs; ++leg) {
+    Vec3 kp_max, kd_max;
+    GainCap(s.q_joint.segment<3>(3 * leg), &kp_max, &kd_max);
+    out.kp.segment<3>(3 * leg) = wp.joint_kp.cwiseMin(kp_max);
+    out.kd.segment<3>(3 * leg) = wp.joint_kd.cwiseMin(kd_max);
+  }
+  return out;
 }
 
 void LocomotionController::RunMpc(long tick, double segment_pos, const RobotState& s) {

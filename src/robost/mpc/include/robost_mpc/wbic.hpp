@@ -8,8 +8,9 @@
 //    commands (eq. 16, 17, 24) and a configuration acceleration (eq. 18, 21).
 // 2. A QP relaxes the floating-base acceleration and the MPC reaction forces just enough
 //    for the floating-base dynamics to hold with friction-cone forces (eq. 25).
-// 3. Joint torques follow from the full equation of motion (eq. 26), plus the joint PD
-//    that tracks the joint commands.
+// 3. Joint torques follow from the full equation of motion (eq. 26). The joint PD on the
+//    joint commands (eq. 24) runs in the motors (MIT frames, see joint_command.hpp), as
+//    the paper's 40 kHz joint loop: the output carries the commands, not the PD torque.
 #pragma once
 
 #include <array>
@@ -33,7 +34,7 @@ struct WbicParams {
   double w_base = 0.1;   // Q2: floating-base acceleration relaxation
   double mu = 0.6;
   // Joint PD on the joint commands, per joint type (hip, thigh, calf) [N m/rad], [N m s/rad].
-  // Mini-Cheetah used 3 / 0.3 (hip kd 1) on a 40 kHz joint loop; off here (see main.cpp).
+  // Mini-Cheetah used 3 / 0.3 (hip kd 1) on a 40 kHz joint loop; here the motors run it.
   Vec3 joint_kp = Vec3::Zero();
   Vec3 joint_kd = Vec3::Zero();
 };
@@ -49,7 +50,9 @@ struct WbicTask {
 };
 
 struct WbicOutput {
-  Vec12 tau = Vec12::Zero();       // joint torques, controller order (incl. joint PD)
+  Vec12 tau = Vec12::Zero();       // joint torques (eq. 26), controller order, without the PD
+  Vec12 dq = Vec12::Zero();        // joint position command minus the measured angle (eq. 24)
+  Vec12 qd_cmd = Vec12::Zero();    // joint velocity command (eq. 17)
   Vec12 forces = Vec12::Zero();    // reaction forces after relaxation (world, on the robot)
   bool qp_ok = true;
 };

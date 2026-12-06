@@ -111,6 +111,7 @@ RobotState MujocoRobot::Read() const {
       s.leg_bias[leg](j) = d_->qfrc_bias[dof_[leg][j]];
       s.qd_leg[leg](j) = d_->qvel[dof_[leg][j]];
       s.dof[3 * leg + j] = dof_[leg][j];
+      s.q_joint(3 * leg + j) = d_->qpos[m_->jnt_qposadr[m_->dof_jntid[dof_[leg][j]]]];
     }
     s.J_foot[leg] = J;
     mj_jacDot(m_, d_, jacp_dot.data(), nullptr, d_->site_xpos + 3 * site_[leg],

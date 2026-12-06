@@ -3,9 +3,11 @@
 
 #include <array>
 #include <cmath>
+#include <functional>
 #include <memory>
 
 #include "robost_mpc/convex_mpc.hpp"
+#include "robost_mpc/joint_command.hpp"
 #include "robost_mpc/mujoco_robot.hpp"
 #include "robost_mpc/stair_planner.hpp"
 #include "robost_mpc/terrain.hpp"
@@ -96,6 +98,16 @@ struct ControllerConfig {
   // motion for the base acceleration the MPC forces plan, and in stance the joint
   // acceleration that keeps the foot still. MPC forces and swing references are unchanged.
   bool leg_dynamics = false;
+  // Motor-side PD (MIT frames). Swing legs: the swing law's stiffness and damping mapped to
+  // the joints (diagonal of Jb^T Kp Jb, Jb^T Kd Jb, within the MIT gain range) run in the
+  // motors; the host sends the rest as tau_ff. WBIC's joint PD always runs in the motors.
+  bool motor_pd = false;
+  // [s] the motor targets lead the reference by this much: a frame acts from about one
+  // delay after it is computed until the next one (delay + half the hold time).
+  double motor_lead = 0.0;
+  // Knee four-bar ratio d(motor)/d(knee) at a knee angle; scales the knee's MIT gain range
+  // by r^2. Unset: ratio 1.
+  std::function<double(double)> knee_ratio;
 };
 
 class LocomotionController {
@@ -109,8 +121,9 @@ class LocomotionController {
   void SetGait(const Gait& gait, long tick);
   void SetCommand(const Command& cmd) { target_cmd_ = cmd; }
 
-  // Call once per physics tick; runs the MPC when tick % ticks_per_solve == 0.
-  Vec12 Update(long tick, const RobotState& s);
+  // Call once per control tick; runs the MPC when tick % ticks_per_solve == 0.
+  // Returns the motors' MIT frames (torque only unless motor-side PD is in use).
+  JointCommand Update(long tick, const RobotState& s);
 
   const MpcSolution& last_solution() const { return last_; }
   const Gait& gait() const { return gait_; }
@@ -125,6 +138,8 @@ class LocomotionController {
 
  private:
   bool ContactCheck() const;
+  // Largest joint-side MIT kp / kd of one leg at joint angles q_leg (knee: times r^2).
+  void GainCap(const Vec3& q_leg, Vec3* kp_max, Vec3* kd_max) const;
   void RunMpc(long tick, double segment_pos, const RobotState& s);
   Vec3 Foothold(int leg, const RobotState& s, double t_ahead = 0.0) const;
 

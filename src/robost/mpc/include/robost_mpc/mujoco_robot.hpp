@@ -29,6 +29,7 @@ struct RobotState {
   std::array<Vec3, kNumLegs> leg_bias;  // gravity + Coriolis torques of leg joints
   std::array<Mat3, kNumLegs> M_leg;     // leg-joint block of the mass matrix (incl. rotor armature)
   std::array<Vec3, kNumLegs> qd_leg;    // leg joint velocities (hip, thigh, calf)
+  Vec12 q_joint = Vec12::Zero();        // leg joint angles, controller order
   
   // Full dynamics terms for WBIC (nv = 18): A qdd + b = tau + tau_other + J^T f
   Eigen::MatrixXd A;            // Mass matrix (18x18), incl. rotor armature
