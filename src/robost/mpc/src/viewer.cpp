@@ -1,7 +1,7 @@
 // Interactive viewer: MuJoCo scene with a Dear ImGui control panel.
 //
 //   Gamepad  Xbox layout (teleop.hpp): left stick vx / vy, right stick yaw rate, A stand up,
-//            B lie down, Y trot <-> walk, LB + RB e-stop. Without a pad: the panel pads,
+//            B sit down (again: lie down), Y trot <-> walk, LB + RB e-stop. Without a pad: the panel pads,
 //            keyboard W/S A/D Q/E, Enter (A), Backspace (B), G (Y), X (e-stop).
 //   Drive    virtual joystick (mouse drag) or keyboard W/S A/D Q/E -> twist (vx, vy, yaw rate)
 //   Settings gait, WBIC and its gains, motor PD, estimators, control rate / delay, mu, live
@@ -362,10 +362,10 @@ int RunViewer(mjModel* m, const Options& start) {
       ImGui::Text("gait: %s   hip motor: %s", tel->gait().c_str(), tel->hip_motor().c_str());
       ImGui::Text("limits: vx %+.1f..%+.1f  vy %.1f  yaw %.1f", -lim.vx_back, lim.vx_fwd, lim.vy,
                   lim.wz);
-      ImGui::TextDisabled("A stand up  B lie down  Y trot/walk  LB+RB e-stop");
+      ImGui::TextDisabled("A stand up  B sit (sitting: lie down)  Y gait  LB+RB e-stop");
       click_a = ImGui::Button("stand up (A)");
       ImGui::SameLine();
-      click_b = ImGui::Button("lie down (B)");
+      click_b = ImGui::Button(tel->mode() == Teleop::Mode::kSit ? "lie down (B)" : "sit down (B)");
       ImGui::SameLine();
       click_y = ImGui::Button("gait (Y)");
       ImGui::SameLine();
@@ -411,7 +411,7 @@ int RunViewer(mjModel* m, const Options& start) {
         if (ImGui::Button("0")) cruise[0] = cruise[1] = cruise[2] = 0.0f;
         ImGui::TextDisabled("cruise is the command while nothing is held");
       } else {
-        ImGui::TextDisabled("keys: Enter stand up, Backspace lie down, G gait, X e-stop");
+        ImGui::TextDisabled("keys: Enter stand up, Backspace sit / lie down, G gait, X e-stop");
       }
     }
     // Twist: a held pad wins, then held keys, otherwise the cruise command; each of the

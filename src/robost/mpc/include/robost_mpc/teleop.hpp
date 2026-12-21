@@ -1,10 +1,12 @@
 // Gamepad teleoperation, shared by the simulation viewer and the robot (no MuJoCo / GLFW):
 //
 //   left stick  up/down vx, left/right vy      right stick left/right  yaw rate
-//   A  stand up (from lying / e-stop)          B  lie down (only while standing still)
+//   A  stand up (from sitting, lying, e-stop)  B  sit down (standing still) / lie down (sitting)
 //   Y  next walking gait (trot <-> walk)       LB + RB  emergency stop (motors damped)
 //
-// Mode flow: kDamp --A--> kStandUp --posture done--> kWalk --B--> kSitDown --done--> kDamp;
+// Mode flow, as a Go2 sits and stands: the body moves straight down and up over the feet.
+//   kDamp (belly down) --A--> kStandUp --done--> kWalk --B--> kSitDown --done--> kSit (held)
+//   kSit --A--> kRise --done--> kWalk          kSit --B--> kLieDown --done--> kDamp
 // LB + RB from any mode -> kEStop (damped), A from there stands up again. With no stick
 // input the walking controller stands on four feet (LocomotionController auto stand).
 #pragma once
@@ -42,8 +44,9 @@ Command ShapeCommand(const GamepadState& pad, const CommandLimits& lim, const Sh
 
 class Teleop {
  public:
-  enum class Mode { kDamp, kStandUp, kWalk, kSitDown, kEStop };
-  enum class Event { kNone, kStandUp, kSitDown, kEStop, kGait };
+  enum class Mode { kDamp, kStandUp, kWalk, kSitDown, kSit, kRise, kLieDown, kEStop };
+  // kStandUp: from belly down (StandUpSteps); kRise: from sitting (RiseSteps).
+  enum class Event { kNone, kStandUp, kRise, kSitDown, kLieDown, kEStop, kGait };
 
   struct Output {
     Mode mode = Mode::kDamp;
@@ -60,8 +63,10 @@ class Teleop {
   // the commanded twist is zero (lying down is only allowed then).
   Output Update(const GamepadState& pad, bool standing_still);
 
-  // The posture sequence (stand up / lie down) finished: kStandUp -> kWalk, kSitDown -> kDamp.
+  // The posture move finished: kStandUp / kRise -> kWalk, kSitDown -> kSit, kLieDown -> kDamp.
   void PostureDone();
+  // A posture move is under way (kStandUp, kRise, kSitDown, kLieDown).
+  bool moving() const;
 
   Mode mode() const { return mode_; }
   const std::string& gait() const { return gaits_[gait_index_]; }

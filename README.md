@@ -206,11 +206,12 @@ src/robost/mpc/build/rs06_mpc --hip-motor rs06 --model runs/mpc/scene_flat_hip06
 |---|---|
 | Left stick | Forward / back (vx) and sideways (vy) |
 | Right stick, left / right | Turn (yaw rate) |
-| A | Stand up from lying or after an e-stop: tuck the legs, crouch, rise (about 4.5 s) |
-| B | Lie down. Works only while the robot stands still. |
+| A | Stand up. From sitting, the body rises straight up over the feet (2 s). From lying or after an e-stop, the robot first tucks its legs and lifts its belly onto them (about 4.5 s). |
+| B | Sit down: the body lowers straight down over the feet and the motors hold it there. Works only while the robot stands still. Press B again while sitting to lie down on the belly with the motors damped. |
 | Y | Switch the walking gait (trot ↔ walk) |
 | LB + RB | Emergency stop. The motors are damped and the robot settles to the floor. |
 
+- **Sitting and rising, as a Go2 does.** The feet stay where they stand while the body moves straight down and up, so they do not slide (about 0.3 cm of slip in simulation). Only lying on the belly and getting up from it slide the feet by 2 to 3 cm: the knees cannot fold far enough to bring the belly down over the feet, so the feet move behind the hips. The robot lies on its belly only after power-on, after an e-stop, or when you press B while it sits.
 - **Auto stand.** With the sticks released, the robot stops and stands on four feet.
 - **Push recovery.** If a push moves the standing body faster than 0.15 m/s, the robot steps until it is still again.
 - **Speed limits.** They depend on the hip motor and the gait, from the command-grid sweeps (`src/robost/mpc/src/teleop.cpp`, `LimitsFor`):

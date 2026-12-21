@@ -78,7 +78,10 @@ const char* Teleop::ModeName(Mode m) {
     case Mode::kDamp: return "lying (damped)";
     case Mode::kStandUp: return "standing up";
     case Mode::kWalk: return "walking";
-    case Mode::kSitDown: return "lying down";
+    case Mode::kSitDown: return "sitting down";
+    case Mode::kSit: return "sitting (held)";
+    case Mode::kRise: return "rising";
+    case Mode::kLieDown: return "lying down";
     case Mode::kEStop: return "E-STOP (damped)";
   }
   return "?";
@@ -88,15 +91,22 @@ Teleop::Output Teleop::Update(const GamepadState& pad, bool standing_still) {
   Output out;
   auto pressed = [&](bool now, bool before) { return pad.connected && now && !before; };
   const bool estop = pad.connected && pad.lb && pad.rb && !(prev_.lb && prev_.rb);
+  const bool a = pressed(pad.a, prev_.a), b = pressed(pad.b, prev_.b);
   if (estop) {
     mode_ = Mode::kEStop;
     out.event = Event::kEStop;
-  } else if (pressed(pad.a, prev_.a) && (mode_ == Mode::kDamp || mode_ == Mode::kEStop)) {
+  } else if (a && (mode_ == Mode::kDamp || mode_ == Mode::kEStop)) {
     mode_ = Mode::kStandUp;
     out.event = Event::kStandUp;
-  } else if (pressed(pad.b, prev_.b) && mode_ == Mode::kWalk && standing_still) {
+  } else if (a && mode_ == Mode::kSit) {
+    mode_ = Mode::kRise;
+    out.event = Event::kRise;
+  } else if (b && mode_ == Mode::kWalk && standing_still) {
     mode_ = Mode::kSitDown;
     out.event = Event::kSitDown;
+  } else if (b && mode_ == Mode::kSit) {
+    mode_ = Mode::kLieDown;
+    out.event = Event::kLieDown;
   } else if (pressed(pad.y, prev_.y)) {
     gait_index_ = (gait_index_ + 1) % gaits_.size();
     out.event = Event::kGait;
@@ -109,8 +119,14 @@ Teleop::Output Teleop::Update(const GamepadState& pad, bool standing_still) {
 }
 
 void Teleop::PostureDone() {
-  if (mode_ == Mode::kStandUp) mode_ = Mode::kWalk;
-  else if (mode_ == Mode::kSitDown) mode_ = Mode::kDamp;
+  if (mode_ == Mode::kStandUp || mode_ == Mode::kRise) mode_ = Mode::kWalk;
+  else if (mode_ == Mode::kSitDown) mode_ = Mode::kSit;
+  else if (mode_ == Mode::kLieDown) mode_ = Mode::kDamp;
+}
+
+bool Teleop::moving() const {
+  return mode_ == Mode::kStandUp || mode_ == Mode::kRise || mode_ == Mode::kSitDown ||
+         mode_ == Mode::kLieDown;
 }
 
 }  // namespace robost_mpc

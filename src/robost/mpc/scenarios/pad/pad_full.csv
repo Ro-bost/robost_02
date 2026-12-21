@@ -1,5 +1,6 @@
 # Gamepad session for --pad-script (teleop): lying -> A stand up -> trot forward, right, turn
-# -> Y walk -> forward -> B lie down. Rows hold until the next one; t = simulation time [s].
+# -> Y walk -> forward -> B sit -> A rise (straight up) -> B sit -> B lie down (belly).
+# Rows hold until the next one; t = simulation time [s].
 t,lx,ly,rx,ry,a,b,y,lb,rb
 0.5,0,0,0,0,1,0,0,0,0
 0.6,0,0,0,0,0,0,0,0,0
@@ -15,3 +16,9 @@ t,lx,ly,rx,ry,a,b,y,lb,rb
 23.0,0,0,0,0,0,0,0,0,0
 25.0,0,0,0,0,0,1,0,0,0
 25.1,0,0,0,0,0,0,0,0,0
+28.0,0,0,0,0,1,0,0,0,0
+28.1,0,0,0,0,0,0,0,0,0
+31.5,0,0,0,0,0,1,0,0,0
+31.6,0,0,0,0,0,0,0,0,0
+34.0,0,0,0,0,0,1,0,0,0
+34.1,0,0,0,0,0,0,0,0,0

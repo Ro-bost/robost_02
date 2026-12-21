@@ -285,17 +285,18 @@ class Simulation {
       controller_->SetCommand(opt_.cmd);
     } else if (opt.standup > 0.0) {
       Crouch();
-      posture_->Start(poses_.crouch, RiseSteps(poses_, opt.standup));
+      posture_->Start(poses_.crouch, CrouchRiseSteps(poses_, opt.standup));
     }
     last_ = last_sensed_ = robot_->Read();
   }
   ~Simulation() { mj_deleteData(d_); }
   double f_max() const { return f_max_; }
 
-  // Key poses from the "stand" keyframe the model starts in: stand, crouch (every knee at
-  // crouch_deg, each thigh turned so its foot keeps the standing x under the body) and lie
-  // (knees near the fold limit, thighs turned back so the feet tuck behind the hips and the
-  // belly comes down). The robot is left in the standing pose.
+  // Key poses from the "stand" keyframe the model starts in: stand, sit (every knee at
+  // kSitKneeDeg) and crouch (knee at crouch_deg), both with each thigh turned so its foot
+  // keeps the standing x under the body, and lie (knees near the fold limit, thighs turned
+  // back so the feet tuck behind the hips and the belly comes down). The robot is left in the
+  // standing pose.
   void ComputePoses() {
     auto adr = [this](int leg, int j) { return m_->jnt_qposadr[m_->dof_jntid[robot_->dof(leg, j)]]; };
     auto foot = [this](int leg) {
@@ -308,9 +309,10 @@ class Simulation {
       stand_foot[leg] = foot(leg);
       for (int j = 0; j < 3; ++j) poses_.stand(3 * leg + j) = d_->qpos[adr(leg, j)];
     }
-    const double knee = -opt_.crouch_deg * M_PI / 180.0;
-    for (int leg = 0; leg < kNumLegs; ++leg) {
+    // Thigh angle that keeps the foot at its standing x with the knee at `knee_deg`.
+    auto over_feet = [&](int leg, double knee_deg) {
       const int th = 3 * leg + 1;
+      const double knee = -knee_deg * M_PI / 180.0;
       d_->qpos[adr(leg, 2)] = knee;
       double best = 1e9, best_q = poses_.stand(th);
       for (double q = poses_.stand(th); q < poses_.stand(th) + 2.0; q += 0.002) {
@@ -318,12 +320,62 @@ class Simulation {
         const double err = std::abs(foot(leg).x() - stand_foot[leg].x());
         if (err < best) best = err, best_q = q;
       }
-      poses_.crouch.segment<3>(3 * leg) = Vec3(poses_.stand(3 * leg), best_q, knee);
+      return Vec3(poses_.stand(3 * leg), best_q, knee);
+    };
+    for (int leg = 0; leg < kNumLegs; ++leg) {
+      poses_.sit.segment<3>(3 * leg) = over_feet(leg, kSitKneeDeg);
+      poses_.crouch.segment<3>(3 * leg) = over_feet(leg, opt_.crouch_deg);
       poses_.lie.segment<3>(3 * leg) =
           Vec3(poses_.stand(3 * leg), kLieThighDeg * M_PI / 180.0, -kLieKneeDeg * M_PI / 180.0);
     }
+    // Foot depth under the base origin, standing and sitting.
+    auto depth = [&](const Vec12& q, std::array<double, kNumLegs>* out) {
+      for (int leg = 0; leg < kNumLegs; ++leg)
+        for (int j = 0; j < 3; ++j) d_->qpos[adr(leg, j)] = q(3 * leg + j);
+      mj_kinematics(m_, d_);
+      const double base_z = d_->xpos[3 * robot_->base_body() + 2];
+      for (int leg = 0; leg < kNumLegs; ++leg) (*out)[leg] = base_z - foot(leg).z();
+    };
+    depth(poses_.stand, &stand_depth_);
+    depth(poses_.sit, &sit_depth_);
     std::copy(qpos0.begin(), qpos0.end(), d_->qpos);
     mj_forward(m_, d_);
+  }
+
+  // A sit / rise move (`steps`: the move, then holds) on a straight vertical line over the
+  // feet where they stand now: the end pose and kVia poses on the way from OverFeet.
+  std::vector<PostureStep> StraightOverFeet(std::vector<PostureStep> steps,
+                                            const std::array<double, kNumLegs>& depth,
+                                            const Vec12& nominal) const {
+    constexpr int kVia = 8;
+    std::array<double, kNumLegs> now, at;
+    for (int leg = 0; leg < kNumLegs; ++leg) now[leg] = last_.pos.z() - last_.foot_world[leg].z();
+    const Vec12 end = OverFeet(last_, depth, nominal);
+    for (auto& st : steps) st.q = end;
+    for (int i = 1; i < kVia; ++i) {
+      for (int leg = 0; leg < kNumLegs; ++leg)
+        at[leg] = now[leg] + (depth[leg] - now[leg]) * i / kVia;
+      steps[0].via.push_back(OverFeet(last_, at, nominal));
+    }
+    return steps;
+  }
+
+  // Joint targets that move the body straight up or down to `depth` (foot depth under the
+  // base origin per leg) with every foot kept where it is on the floor: no foot slides, also
+  // when walking left the feet off their nominal spots. A leg out of reach or folded past
+  // the sitting knee angle takes its nominal pose from `nominal`.
+  Vec12 OverFeet(const RobotState& s, const std::array<double, kNumLegs>& depth,
+                 const Vec12& nominal) const {
+    Vec12 q = nominal;
+    for (int leg = 0; leg < kNumLegs; ++leg) {
+      Vec3 target = s.foot_world[leg];
+      target.z() = s.pos.z() - depth[leg];
+      Mat3 J;
+      Vec3 ql;
+      if (robot_->LegAt(leg, target, &J, &ql) && -ql(2) * 180.0 / M_PI <= kOverFeetKneeMaxDeg)
+        q.segment<3>(3 * leg) = ql;
+    }
+    return q;
   }
 
   // Put the robot in `q` (controller order) at rest, its lowest point just on the ground.
@@ -503,6 +555,16 @@ class Simulation {
         posture_peak_[part] = std::max(posture_peak_[part], std::abs(tau_applied_(i)) / r);
         if (part == 2) posture_fold_ = std::max(posture_fold_, -q_now(i) * 180.0 / M_PI);
       }
+      // Foot slip: horizontal travel of the contact point (sphere bottom) against the floor
+      // while the foot touches it. Rolling moves the sphere center but does not slip.
+      for (int leg = 0; leg < kNumLegs; ++leg) {
+        if (s.foot_world[leg].z() > kFootRadius + 0.005) continue;
+        mjtNum v[6];  // [angular; linear], world frame, at the foot center
+        mj_objectVelocity(m_, d_, mjOBJ_SITE, robot_->site(leg), v, 0);
+        const Vec3 w(v[0], v[1], v[2]), vc(v[3], v[4], v[5]);
+        const Vec3 v_contact = vc + w.cross(Vec3(0.0, 0.0, -kFootRadius));
+        posture_slide_[leg] += v_contact.head<2>().norm() * m_->opt.timestep;
+      }
     }
     if (!teleop_ && opt_.headless && ctrl_tick >= kStandTicks)
       SampleCommandTracking(s, t_gait, q_now);
@@ -539,10 +601,17 @@ class Simulation {
       phase_ = Phase::kPosture;
       posture_peak_ = Vec3::Zero();
       posture_fold_ = 0.0;
+      posture_slide_.fill(0.0);
     };
     switch (tel_.event) {
       case Teleop::Event::kStandUp: start_posture(StandUpSteps(poses_)); break;
-      case Teleop::Event::kSitDown: start_posture(LieDownSteps(poses_)); break;
+      case Teleop::Event::kRise:
+        start_posture(StraightOverFeet(RiseSteps(poses_), stand_depth_, poses_.stand));
+        break;
+      case Teleop::Event::kSitDown:
+        start_posture(StraightOverFeet(SitDownSteps(poses_), sit_depth_, poses_.sit));
+        break;
+      case Teleop::Event::kLieDown: start_posture(LieDownSteps(poses_)); break;
       case Teleop::Event::kEStop: phase_ = Phase::kDamp; break;
       case Teleop::Event::kGait:
         opt_.gait = tel_.gait;
@@ -554,14 +623,17 @@ class Simulation {
     if (tel_.event != Teleop::Event::kNone)
       std::printf("t=%6.2fs teleop: %s, gait %s\n", d_->time, Teleop::ModeName(tel_.mode),
                   tel_.gait.c_str());
-    if (phase_ == Phase::kPosture && posture_->done()) {
+    // Sitting holds the last posture step (phase stays kPosture with the move done).
+    if (phase_ == Phase::kPosture && posture_->done() && teleop_->moving()) {
       teleop_->PostureDone();
       std::printf("t=%6.2fs posture done: base z %.3f m, max knee fold %.1f deg, motor peak "
-                  "hip %.1f / thigh %.1f / calf %.1f N m -> %s\n",
+                  "hip %.1f / thigh %.1f / calf %.1f N m, foot slip max %.1f cm -> %s\n",
                   d_->time, last_.pos.z(), posture_fold_, posture_peak_(0), posture_peak_(1),
-                  posture_peak_(2), Teleop::ModeName(teleop_->mode()));
+                  posture_peak_(2),
+                  100.0 * *std::max_element(posture_slide_.begin(), posture_slide_.end()),
+                  Teleop::ModeName(teleop_->mode()));
       if (teleop_->mode() == Teleop::Mode::kWalk) EnterWalk();
-      else phase_ = Phase::kDamp;
+      else if (teleop_->mode() == Teleop::Mode::kDamp) phase_ = Phase::kDamp;
     }
     if (phase_ == Phase::kWalk) {
       opt_.cmd = tel_.cmd;
@@ -903,9 +975,14 @@ class Simulation {
   static constexpr long kLogEvery = 33;     // one row per MPC solve
   static constexpr double kSettle = 0.5;    // [s] stand-up: hold the standing pose, then MPC
   static constexpr double kStandUpKp = 100.0, kStandUpKd = 3.0;  // [N m/rad], [N m s/rad]
-  // Teleop lying pose: knees just inside the 140 deg soft limit, thighs turned back to the
+  // Teleop lying pose: knees 4 deg inside the 140 deg soft limit (the hand-over of the weight
+  // to the belly sags them about 2 deg), thighs turned back to the
   // 150 deg limit's side so the feet tuck behind the hips (belly about 2 cm up).
-  static constexpr double kLieKneeDeg = 138.0, kLieThighDeg = 145.0;
+  static constexpr double kLieKneeDeg = 136.0, kLieThighDeg = 145.0;
+  // Sitting knee angle phi: belly about 13.6 cm up. 5 deg inside the 140 deg soft limit, as
+  // lying down from there sags the knees about 2.5 deg under the weight.
+  static constexpr double kSitKneeDeg = 135.0;
+  static constexpr double kOverFeetKneeMaxDeg = 138.0;  // OverFeet: fold more -> nominal pose
   long offset_ = 0;                         // ticks of stand-up before the controller starts
   double mass_ = 0.0;
   Poses poses_;
@@ -921,6 +998,9 @@ class Simulation {
   StateEstimatorParams sp_;
   Vec3 posture_peak_ = Vec3::Zero();        // motor-side peak torque in the last posture move
   double posture_fold_ = 0.0;               // [deg] largest knee fold in it
+  std::array<double, kNumLegs> posture_slide_{};  // [m] foot slip on the floor in it
+  std::array<double, kNumLegs> stand_depth_{}, sit_depth_{};  // [m] foot under base origin
+  static constexpr double kFootRadius = 0.02477;  // [m] foot sphere (URDF)
   mjModel* m_;
   mjData* d_;
   Options opt_;
