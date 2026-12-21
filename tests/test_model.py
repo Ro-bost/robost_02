@@ -19,7 +19,7 @@ class ModelTests(unittest.TestCase):
 
     def test_supplied_mass_and_full_inertia_are_preserved(self):
         model = self.model
-        self.assertAlmostEqual(model.body_mass.sum(), 16.873105, places=8)
+        self.assertAlmostEqual(model.body_mass.sum(), 17.363843, places=8)
         self.assertEqual(model.nbody, len(self.source.findall("link")) + 1)
         for link in self.source.findall("link"):
             inertial = link.find("inertial")
@@ -82,7 +82,7 @@ class ModelTests(unittest.TestCase):
         for leg in ("FR", "FL", "RR", "RL"):
             self.assertEqual(model.site(leg).bodyid[0], model.body(leg + "_foot").id)
         comparison = robot_spec(payload="5kg").compile()
-        self.assertAlmostEqual(comparison.body_mass.sum(), 18.6731, places=8)
+        self.assertAlmostEqual(comparison.body_mass.sum(), 19.163838, places=8)
         self.assertGreater(len(np.unique(model.geom_rgba, axis=0)), 4)
 
     def test_tpu_parameters_are_limited_to_the_four_foot_collision_geoms(self):

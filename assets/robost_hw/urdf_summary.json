@@ -1,27 +1,31 @@
 {
- "source_cad": "ROBOT_RS06_r11_HYBRID_LEG_R6 v5 (world coords): hybrid leg R6 (sheet AL5052 thigh, PA612-CF15 1.06, DF1530 calf R6), bent shell torso A, electronics 3.2 kg",
+ "source_cad": "Untitled (world coords): hybrid leg R6 (sheet AL5052 thigh, PA612-CF15 1.06, DF1530 calf R6), bent shell torso A, electronics 3.2 kg",
  "leg_part_of_body": {
-  "PLATE_FRONT_SHEET_3T": "base",
-  "PLATE_REAR_SHEET_3T": "base",
   "LID_PC_2T": "base",
-  "TORSO_SHELL_A_5052H32_1.5T": "base",
+  "PLATE_FRONT_SHEET_3T_R2": "base",
+  "PLATE_REAR_SHEET_3T_R2": "base",
+  "TORSO_SHELL_A_5052H32_1.5T_R3_XT30SLOT": "base",
   "FR_REF_RS02_ROLL": "base",
-  "FR_TL1_ROLL_HOUSING_PPA_R47_TBD": "base",
   "FR_ROLL_BEARING_RETAINER": "base",
+  "FR_TL1_ROLL_HOUSING_PPA_R47_TBD": "base",
+  "FR_ROLL_STATOR_SPACER_4T_PA612CF": "base",
   "FR_RS06_HIP_placed": "FR_hip",
-  "FR_ROLL_OUTPUT_HUB_RS02": "FR_hip",
-  "FR_TL1_HIP_CAGE_PPA_THICK3_TBD": "FR_hip",
+  "FR_ROLL_OUTPUT_HUB_RS02_FILL": "FR_hip",
+  "FR_TL1_HIP_CAGE_PPA_THICK3_CLEAN": "FR_hip",
   "FR_RS06_KNEE_placed": "FR_thigh",
   "FR_REF_OPT_THERMAL_PAD_2.0t_COMPRESSED_1.53_TBD": "FR_thigh",
-  "FR_TL1_THIGH_BASE_PPA_TBD": "FR_thigh",
   "FR_SHT_THIGH_KNEE_D1_5052H32_3T": "FR_thigh",
   "FR_SHT_THIGH_KNEE_K1B_5052H32_2T": "FR_thigh",
   "FR_SHT_THIGH_BASE_RING_5052H32_3T": "FR_thigh",
   "FR_SHT_THIGH_MOTORPLATE_5052H32_4T": "FR_thigh",
   "FR_SHT_THIGH_KNEE_K1A_5052H32_3T": "FR_thigh",
   "FR_SHT_THIGH_OUTER_5052H32_3T": "FR_thigh",
-  "FR_KNEE_CRANK_RS06_v2": "FR_thigh",
-  "FR_CRANK_COVER_ONEPIECE_PA_4p5T_R3": "FR_thigh",
+  "FR_TL1_THIGH_BASE_PPA_TBD": "FR_thigh",
+  "FR_LAM_CRANK_A_DISC_AL5052_4T": "FR_thigh",
+  "FR_LAM_CRANK_B_ARM_AL5052_4T": "FR_thigh",
+  "FR_LAM_CRANK_C1_PILLAR_AL5052_5T": "FR_thigh",
+  "FR_LAM_CRANK_C2_PILLAR_AL5052_4T": "FR_thigh",
+  "FR_CRANK_COVER_SHEET_AL5052_4T_R1": "FR_thigh",
   "FR_SHT_ROD_5052H32_8T": "FR_thigh",
   "FR_TL1_FOOT_TPU_M3HOLE": "FR_calf",
   "FR_KNEE_WASHER_12x18x1_COVER_R2": "FR_calf",
@@ -54,8 +58,8 @@
   "FR_REF_WASHER_M3_3p2x7x0p5_LO_u64_N_R5": "FR_calf",
   "FR_REF_BOLT_M3x12_ISO4762_TSLOT_LO_u64_N_R5": "FR_calf",
   "FR_REF_INSERT_M3_D4x6_LO_u64_N_R5": "FR_calf",
-  "FR_CALF_UPPER_PA_TSLOT_M3_R6": "FR_calf",
   "FR_CALF_LOWER_PA_TSLOT_M3_R6_FOOTCLEAR": "FR_calf",
+  "FR_CALF_UPPER_PA_TSLOT_M3_R8D": "FR_calf",
   "FR_SCR_M4_x20_HIP_01": "FR_hip",
   "FR_SCR_M4_x20_HIP_02": "FR_hip",
   "FR_SCR_M4_x20_HIP_03": "FR_hip",
@@ -79,13 +83,6 @@
   "FR_SCR_M3x12_ISO4762_CAGE_HIPMOTOR_6": "FR_hip",
   "FR_SCR_M3x12_ISO4762_CAGE_HIPMOTOR_7": "FR_hip",
   "FR_SCR_M3x12_ISO4762_CAGE_HIPMOTOR_8": "FR_hip",
-  "FR_PIN_6x13_M3_TAP_UPPER": "FR_thigh",
-  "FR_REF_M3_BUTTON_WASHER_UPPER_BACK": "FR_thigh",
-  "FR_REF_M3_BUTTON_WASHER_UPPER_FRONT": "FR_thigh",
-  "FR_SCR_M4x8_ISO7380_CRANK_KNEEOUT_3": "FR_thigh",
-  "FR_SCR_M4x8_ISO7380_CRANK_KNEEOUT_4": "FR_thigh",
-  "FR_SCR_M4x8_ISO7380_CRANK_KNEEOUT_5": "FR_thigh",
-  "FR_SCR_M4x8_ISO7380_CRANK_KNEEOUT_6": "FR_thigh",
   "FR_DOWEL_4x8_CRANK_KNEEOUT_1": "FR_thigh",
   "FR_DOWEL_4x8_CRANK_KNEEOUT_2": "FR_thigh",
   "FR_DOWEL_4x8_CRANK_KNEEOUT_3": "FR_thigh",
@@ -100,8 +97,6 @@
   "FR_REF_RNAF6138_LOWER": "FR_thigh",
   "FR_REF_KNEE_BUSHING_SAE841_8x12x16_L8_COVER": "FR_thigh",
   "FR_REF_NK8_16_NEEDLE_BRG": "FR_calf",
-  "FR_SCR_M4x25_DIN7984_CRANK_KNEEOUT_1": "FR_thigh",
-  "FR_SCR_M4x25_DIN7984_CRANK_KNEEOUT_2": "FR_thigh",
   "FR_SCR_PLATE_M4x10_ISO10642_0": "FR_thigh",
   "FR_SCR_PLATE_M4x10_ISO10642_1": "FR_thigh",
   "FR_SCR_PLATE_M4x10_ISO10642_2": "FR_thigh",
@@ -171,23 +166,34 @@
   "FR_STOP_PIN_6x30_DOWEL": "FR_thigh",
   "FR_REF_KNEE_PIN_D8h6_L42_M4x2_TBD": "FR_thigh",
   "FR_REF_KNEE_M4_BUTTON_WASHER_COVER": "FR_thigh",
+  "FR_SHEETCOVER_SCR_M4x30_CRANK_KNEEOUT_1": "FR_thigh",
+  "FR_SHEETCOVER_SCR_M4x30_CRANK_KNEEOUT_2": "FR_thigh",
+  "FR_LAM_SCR_M4x12_ISO10642_CRANK_KNEEOUT_3": "FR_thigh",
+  "FR_LAM_SCR_M4x12_ISO10642_CRANK_KNEEOUT_4": "FR_thigh",
+  "FR_LAM_SCR_M4x12_ISO10642_CRANK_KNEEOUT_5": "FR_thigh",
+  "FR_LAM_SCR_M4x12_ISO10642_CRANK_KNEEOUT_6": "FR_thigh",
+  "FR_LAM_PIN_6x17_PLAIN_GLUED_SFJ6-17": "FR_thigh",
   "RL_REF_RS02_ROLL": "base",
-  "RL_TL1_ROLL_HOUSING_PPA_R47_TBD": "base",
   "RL_ROLL_BEARING_RETAINER": "base",
-  "RL_ROLL_OUTPUT_HUB_RS02": "RL_hip",
-  "RL_TL1_HIP_CAGE_PPA_THICK3_TBD": "RL_hip",
+  "RL_TL1_ROLL_HOUSING_PPA_R47_TBD": "base",
+  "RL_ROLL_STATOR_SPACER_4T_PA612CF": "base",
   "RL_RS06_HIP_placed": "RL_hip",
+  "RL_ROLL_OUTPUT_HUB_RS02_FILL": "RL_hip",
+  "RL_TL1_HIP_CAGE_PPA_THICK3_CLEAN": "RL_hip",
   "RL_RS06_KNEE_placed": "RL_thigh",
   "RL_REF_OPT_THERMAL_PAD_2.0t_COMPRESSED_1.53_TBD": "RL_thigh",
-  "RL_TL1_THIGH_BASE_PPA_TBD": "RL_thigh",
   "RL_SHT_THIGH_KNEE_D1_5052H32_3T": "RL_thigh",
   "RL_SHT_THIGH_KNEE_K1B_5052H32_2T": "RL_thigh",
   "RL_SHT_THIGH_BASE_RING_5052H32_3T": "RL_thigh",
   "RL_SHT_THIGH_MOTORPLATE_5052H32_4T": "RL_thigh",
   "RL_SHT_THIGH_KNEE_K1A_5052H32_3T": "RL_thigh",
   "RL_SHT_THIGH_OUTER_5052H32_3T": "RL_thigh",
-  "RL_KNEE_CRANK_RS06_v2": "RL_thigh",
-  "RL_CRANK_COVER_ONEPIECE_PA_4p5T_R3": "RL_thigh",
+  "RL_TL1_THIGH_BASE_PPA_TBD": "RL_thigh",
+  "RL_LAM_CRANK_A_DISC_AL5052_4T": "RL_thigh",
+  "RL_LAM_CRANK_B_ARM_AL5052_4T": "RL_thigh",
+  "RL_LAM_CRANK_C1_PILLAR_AL5052_5T": "RL_thigh",
+  "RL_LAM_CRANK_C2_PILLAR_AL5052_4T": "RL_thigh",
+  "RL_CRANK_COVER_SHEET_AL5052_4T_R1": "RL_thigh",
   "RL_SHT_ROD_5052H32_8T": "RL_thigh",
   "RL_TL1_FOOT_TPU_M3HOLE": "RL_calf",
   "RL_KNEE_WASHER_12x18x1_COVER_R2": "RL_calf",
@@ -220,8 +226,8 @@
   "RL_REF_WASHER_M3_3p2x7x0p5_LO_u64_N_R5": "RL_calf",
   "RL_REF_BOLT_M3x12_ISO4762_TSLOT_LO_u64_N_R5": "RL_calf",
   "RL_REF_INSERT_M3_D4x6_LO_u64_N_R5": "RL_calf",
-  "RL_CALF_UPPER_PA_TSLOT_M3_R6": "RL_calf",
   "RL_CALF_LOWER_PA_TSLOT_M3_R6_FOOTCLEAR": "RL_calf",
+  "RL_CALF_UPPER_PA_TSLOT_M3_R8D": "RL_calf",
   "RL_SCR_M4x8_ISO7380_BASE_HIPOUT_1": "RL_thigh",
   "RL_SCR_M4x8_ISO7380_BASE_HIPOUT_2": "RL_thigh",
   "RL_SCR_M4x8_ISO7380_BASE_HIPOUT_3": "RL_thigh",
@@ -231,13 +237,6 @@
   "RL_DOWEL_4x8_BASE_HIPOUT_1": "RL_thigh",
   "RL_DOWEL_4x8_BASE_HIPOUT_2": "RL_thigh",
   "RL_DOWEL_4x8_BASE_HIPOUT_3": "RL_thigh",
-  "RL_PIN_6x13_M3_TAP_UPPER": "RL_thigh",
-  "RL_REF_M3_BUTTON_WASHER_UPPER_BACK": "RL_thigh",
-  "RL_REF_M3_BUTTON_WASHER_UPPER_FRONT": "RL_thigh",
-  "RL_SCR_M4x8_ISO7380_CRANK_KNEEOUT_3": "RL_thigh",
-  "RL_SCR_M4x8_ISO7380_CRANK_KNEEOUT_4": "RL_thigh",
-  "RL_SCR_M4x8_ISO7380_CRANK_KNEEOUT_5": "RL_thigh",
-  "RL_SCR_M4x8_ISO7380_CRANK_KNEEOUT_6": "RL_thigh",
   "RL_DOWEL_4x8_CRANK_KNEEOUT_1": "RL_thigh",
   "RL_DOWEL_4x8_CRANK_KNEEOUT_2": "RL_thigh",
   "RL_DOWEL_4x8_CRANK_KNEEOUT_3": "RL_thigh",
@@ -252,8 +251,6 @@
   "RL_REF_RNAF6138_LOWER": "RL_thigh",
   "RL_REF_KNEE_BUSHING_SAE841_8x12x16_L8_COVER": "RL_thigh",
   "RL_REF_NK8_16_NEEDLE_BRG": "RL_calf",
-  "RL_SCR_M4x25_DIN7984_CRANK_KNEEOUT_1": "RL_thigh",
-  "RL_SCR_M4x25_DIN7984_CRANK_KNEEOUT_2": "RL_thigh",
   "RL_SCR_PLATE_M4x10_ISO10642_0": "RL_thigh",
   "RL_SCR_PLATE_M4x10_ISO10642_1": "RL_thigh",
   "RL_SCR_PLATE_M4x10_ISO10642_2": "RL_thigh",
@@ -337,23 +334,34 @@
   "RL_SCR_M3x12_ISO4762_CAGE_HIPMOTOR_6": "RL_hip",
   "RL_SCR_M3x12_ISO4762_CAGE_HIPMOTOR_7": "RL_hip",
   "RL_SCR_M3x12_ISO4762_CAGE_HIPMOTOR_8": "RL_hip",
+  "RL_SHEETCOVER_SCR_M4x30_CRANK_KNEEOUT_1": "RL_thigh",
+  "RL_SHEETCOVER_SCR_M4x30_CRANK_KNEEOUT_2": "RL_thigh",
+  "RL_LAM_SCR_M4x12_ISO10642_CRANK_KNEEOUT_3": "RL_thigh",
+  "RL_LAM_SCR_M4x12_ISO10642_CRANK_KNEEOUT_4": "RL_thigh",
+  "RL_LAM_SCR_M4x12_ISO10642_CRANK_KNEEOUT_5": "RL_thigh",
+  "RL_LAM_SCR_M4x12_ISO10642_CRANK_KNEEOUT_6": "RL_thigh",
+  "RL_LAM_PIN_6x17_PLAIN_GLUED_SFJ6-17": "RL_thigh",
   "FL_REF_RS02_ROLL": "base",
-  "FL_TL1_ROLL_HOUSING_PPA_R47_TBD": "base",
   "FL_ROLL_BEARING_RETAINER": "base",
+  "FL_TL1_ROLL_HOUSING_PPA_R47_TBD": "base",
+  "FL_ROLL_STATOR_SPACER_4T_PA612CF": "base",
   "FL_RS06_HIP_placed": "FL_hip",
-  "FL_ROLL_OUTPUT_HUB_RS02": "FL_hip",
-  "FL_TL1_HIP_CAGE_PPA_THICK3_TBD": "FL_hip",
+  "FL_ROLL_OUTPUT_HUB_RS02_FILL": "FL_hip",
+  "FL_TL1_HIP_CAGE_PPA_THICK3_CLEAN": "FL_hip",
   "FL_RS06_KNEE_placed": "FL_thigh",
   "FL_REF_OPT_THERMAL_PAD_2.0t_COMPRESSED_1.53_TBD": "FL_thigh",
-  "FL_TL1_THIGH_BASE_PPA_TBD": "FL_thigh",
   "FL_SHT_THIGH_KNEE_D1_5052H32_3T": "FL_thigh",
   "FL_SHT_THIGH_KNEE_K1B_5052H32_2T": "FL_thigh",
   "FL_SHT_THIGH_BASE_RING_5052H32_3T": "FL_thigh",
   "FL_SHT_THIGH_MOTORPLATE_5052H32_4T": "FL_thigh",
   "FL_SHT_THIGH_KNEE_K1A_5052H32_3T": "FL_thigh",
   "FL_SHT_THIGH_OUTER_5052H32_3T": "FL_thigh",
-  "FL_KNEE_CRANK_RS06_v2": "FL_thigh",
-  "FL_CRANK_COVER_ONEPIECE_PA_4p5T_R3": "FL_thigh",
+  "FL_TL1_THIGH_BASE_PPA_TBD": "FL_thigh",
+  "FL_LAM_CRANK_A_DISC_AL5052_4T": "FL_thigh",
+  "FL_LAM_CRANK_B_ARM_AL5052_4T": "FL_thigh",
+  "FL_LAM_CRANK_C1_PILLAR_AL5052_5T": "FL_thigh",
+  "FL_LAM_CRANK_C2_PILLAR_AL5052_4T": "FL_thigh",
+  "FL_CRANK_COVER_SHEET_AL5052_4T_R1": "FL_thigh",
   "FL_SHT_ROD_5052H32_8T": "FL_thigh",
   "FL_TL1_FOOT_TPU_M3HOLE": "FL_calf",
   "FL_KNEE_WASHER_12x18x1_COVER_R2": "FL_calf",
@@ -386,8 +394,8 @@
   "FL_REF_WASHER_M3_3p2x7x0p5_LO_u64_N_R5": "FL_calf",
   "FL_REF_BOLT_M3x12_ISO4762_TSLOT_LO_u64_N_R5": "FL_calf",
   "FL_REF_INSERT_M3_D4x6_LO_u64_N_R5": "FL_calf",
-  "FL_CALF_UPPER_PA_TSLOT_M3_R6": "FL_calf",
   "FL_CALF_LOWER_PA_TSLOT_M3_R6_FOOTCLEAR": "FL_calf",
+  "FL_CALF_UPPER_PA_TSLOT_M3_R8D": "FL_calf",
   "FL_SCR_M4_x20_HIP_01": "FL_hip",
   "FL_SCR_M4_x20_HIP_02": "FL_hip",
   "FL_SCR_M4_x20_HIP_03": "FL_hip",
@@ -411,13 +419,6 @@
   "FL_SCR_M3x12_ISO4762_CAGE_HIPMOTOR_6": "FL_hip",
   "FL_SCR_M3x12_ISO4762_CAGE_HIPMOTOR_7": "FL_hip",
   "FL_SCR_M3x12_ISO4762_CAGE_HIPMOTOR_8": "FL_hip",
-  "FL_PIN_6x13_M3_TAP_UPPER": "FL_thigh",
-  "FL_REF_M3_BUTTON_WASHER_UPPER_BACK": "FL_thigh",
-  "FL_REF_M3_BUTTON_WASHER_UPPER_FRONT": "FL_thigh",
-  "FL_SCR_M4x8_ISO7380_CRANK_KNEEOUT_3": "FL_thigh",
-  "FL_SCR_M4x8_ISO7380_CRANK_KNEEOUT_4": "FL_thigh",
-  "FL_SCR_M4x8_ISO7380_CRANK_KNEEOUT_5": "FL_thigh",
-  "FL_SCR_M4x8_ISO7380_CRANK_KNEEOUT_6": "FL_thigh",
   "FL_DOWEL_4x8_CRANK_KNEEOUT_1": "FL_thigh",
   "FL_DOWEL_4x8_CRANK_KNEEOUT_2": "FL_thigh",
   "FL_DOWEL_4x8_CRANK_KNEEOUT_3": "FL_thigh",
@@ -432,8 +433,6 @@
   "FL_REF_RNAF6138_LOWER": "FL_thigh",
   "FL_REF_KNEE_BUSHING_SAE841_8x12x16_L8_COVER": "FL_thigh",
   "FL_REF_NK8_16_NEEDLE_BRG": "FL_calf",
-  "FL_SCR_M4x25_DIN7984_CRANK_KNEEOUT_1": "FL_thigh",
-  "FL_SCR_M4x25_DIN7984_CRANK_KNEEOUT_2": "FL_thigh",
   "FL_SCR_PLATE_M4x10_ISO10642_0": "FL_thigh",
   "FL_SCR_PLATE_M4x10_ISO10642_1": "FL_thigh",
   "FL_SCR_PLATE_M4x10_ISO10642_2": "FL_thigh",
@@ -503,23 +502,34 @@
   "FL_STOP_PIN_6x30_DOWEL": "FL_thigh",
   "FL_REF_KNEE_PIN_D8h6_L42_M4x2_TBD": "FL_thigh",
   "FL_REF_KNEE_M4_BUTTON_WASHER_COVER": "FL_thigh",
+  "FL_SHEETCOVER_SCR_M4x30_CRANK_KNEEOUT_1": "FL_thigh",
+  "FL_SHEETCOVER_SCR_M4x30_CRANK_KNEEOUT_2": "FL_thigh",
+  "FL_LAM_SCR_M4x12_ISO10642_CRANK_KNEEOUT_3": "FL_thigh",
+  "FL_LAM_SCR_M4x12_ISO10642_CRANK_KNEEOUT_4": "FL_thigh",
+  "FL_LAM_SCR_M4x12_ISO10642_CRANK_KNEEOUT_5": "FL_thigh",
+  "FL_LAM_SCR_M4x12_ISO10642_CRANK_KNEEOUT_6": "FL_thigh",
+  "FL_LAM_PIN_6x17_PLAIN_GLUED_SFJ6-17": "FL_thigh",
   "RR_REF_RS02_ROLL": "base",
-  "RR_TL1_ROLL_HOUSING_PPA_R47_TBD": "base",
   "RR_ROLL_BEARING_RETAINER": "base",
-  "RR_ROLL_OUTPUT_HUB_RS02": "RR_hip",
-  "RR_TL1_HIP_CAGE_PPA_THICK3_TBD": "RR_hip",
+  "RR_TL1_ROLL_HOUSING_PPA_R47_TBD": "base",
+  "RR_ROLL_STATOR_SPACER_4T_PA612CF": "base",
   "RR_RS06_HIP_placed": "RR_hip",
+  "RR_ROLL_OUTPUT_HUB_RS02_FILL": "RR_hip",
+  "RR_TL1_HIP_CAGE_PPA_THICK3_CLEAN": "RR_hip",
   "RR_RS06_KNEE_placed": "RR_thigh",
   "RR_REF_OPT_THERMAL_PAD_2.0t_COMPRESSED_1.53_TBD": "RR_thigh",
-  "RR_TL1_THIGH_BASE_PPA_TBD": "RR_thigh",
   "RR_SHT_THIGH_KNEE_D1_5052H32_3T": "RR_thigh",
   "RR_SHT_THIGH_KNEE_K1B_5052H32_2T": "RR_thigh",
   "RR_SHT_THIGH_BASE_RING_5052H32_3T": "RR_thigh",
   "RR_SHT_THIGH_MOTORPLATE_5052H32_4T": "RR_thigh",
   "RR_SHT_THIGH_KNEE_K1A_5052H32_3T": "RR_thigh",
   "RR_SHT_THIGH_OUTER_5052H32_3T": "RR_thigh",
-  "RR_KNEE_CRANK_RS06_v2": "RR_thigh",
-  "RR_CRANK_COVER_ONEPIECE_PA_4p5T_R3": "RR_thigh",
+  "RR_TL1_THIGH_BASE_PPA_TBD": "RR_thigh",
+  "RR_LAM_CRANK_A_DISC_AL5052_4T": "RR_thigh",
+  "RR_LAM_CRANK_B_ARM_AL5052_4T": "RR_thigh",
+  "RR_LAM_CRANK_C1_PILLAR_AL5052_5T": "RR_thigh",
+  "RR_LAM_CRANK_C2_PILLAR_AL5052_4T": "RR_thigh",
+  "RR_CRANK_COVER_SHEET_AL5052_4T_R1": "RR_thigh",
   "RR_SHT_ROD_5052H32_8T": "RR_thigh",
   "RR_TL1_FOOT_TPU_M3HOLE": "RR_calf",
   "RR_KNEE_WASHER_12x18x1_COVER_R2": "RR_calf",
@@ -552,8 +562,8 @@
   "RR_REF_WASHER_M3_3p2x7x0p5_LO_u64_N_R5": "RR_calf",
   "RR_REF_BOLT_M3x12_ISO4762_TSLOT_LO_u64_N_R5": "RR_calf",
   "RR_REF_INSERT_M3_D4x6_LO_u64_N_R5": "RR_calf",
-  "RR_CALF_UPPER_PA_TSLOT_M3_R6": "RR_calf",
   "RR_CALF_LOWER_PA_TSLOT_M3_R6_FOOTCLEAR": "RR_calf",
+  "RR_CALF_UPPER_PA_TSLOT_M3_R8D": "RR_calf",
   "RR_SCR_M4x8_ISO7380_BASE_HIPOUT_1": "RR_thigh",
   "RR_SCR_M4x8_ISO7380_BASE_HIPOUT_2": "RR_thigh",
   "RR_SCR_M4x8_ISO7380_BASE_HIPOUT_3": "RR_thigh",
@@ -563,13 +573,6 @@
   "RR_DOWEL_4x8_BASE_HIPOUT_1": "RR_thigh",
   "RR_DOWEL_4x8_BASE_HIPOUT_2": "RR_thigh",
   "RR_DOWEL_4x8_BASE_HIPOUT_3": "RR_thigh",
-  "RR_PIN_6x13_M3_TAP_UPPER": "RR_thigh",
-  "RR_REF_M3_BUTTON_WASHER_UPPER_BACK": "RR_thigh",
-  "RR_REF_M3_BUTTON_WASHER_UPPER_FRONT": "RR_thigh",
-  "RR_SCR_M4x8_ISO7380_CRANK_KNEEOUT_3": "RR_thigh",
-  "RR_SCR_M4x8_ISO7380_CRANK_KNEEOUT_4": "RR_thigh",
-  "RR_SCR_M4x8_ISO7380_CRANK_KNEEOUT_5": "RR_thigh",
-  "RR_SCR_M4x8_ISO7380_CRANK_KNEEOUT_6": "RR_thigh",
   "RR_DOWEL_4x8_CRANK_KNEEOUT_1": "RR_thigh",
   "RR_DOWEL_4x8_CRANK_KNEEOUT_2": "RR_thigh",
   "RR_DOWEL_4x8_CRANK_KNEEOUT_3": "RR_thigh",
@@ -584,8 +587,6 @@
   "RR_REF_RNAF6138_LOWER": "RR_thigh",
   "RR_REF_KNEE_BUSHING_SAE841_8x12x16_L8_COVER": "RR_thigh",
   "RR_REF_NK8_16_NEEDLE_BRG": "RR_calf",
-  "RR_SCR_M4x25_DIN7984_CRANK_KNEEOUT_1": "RR_thigh",
-  "RR_SCR_M4x25_DIN7984_CRANK_KNEEOUT_2": "RR_thigh",
   "RR_SCR_PLATE_M4x10_ISO10642_0": "RR_thigh",
   "RR_SCR_PLATE_M4x10_ISO10642_1": "RR_thigh",
   "RR_SCR_PLATE_M4x10_ISO10642_2": "RR_thigh",
@@ -669,86 +670,45 @@
   "RR_SCR_M3x12_ISO4762_CAGE_HIPMOTOR_6": "RR_hip",
   "RR_SCR_M3x12_ISO4762_CAGE_HIPMOTOR_7": "RR_hip",
   "RR_SCR_M3x12_ISO4762_CAGE_HIPMOTOR_8": "RR_hip",
-  "WASHER_FR_1_M3_DIN433_REF": "base",
-  "WASHER_FR_2_M3_DIN433_REF": "base",
-  "WASHER_FR_3_M3_DIN433_REF": "base",
-  "WASHER_FR_4_M3_DIN433_REF": "base",
-  "WASHER_FR_5_M3_DIN433_REF": "base",
-  "WASHER_FR_6_M3_DIN433_REF": "base",
-  "WASHER_FL_1_M3_DIN433_REF": "base",
-  "WASHER_FL_2_M3_DIN433_REF": "base",
-  "WASHER_FL_3_M3_DIN433_REF": "base",
-  "WASHER_FL_4_M3_DIN433_REF": "base",
-  "WASHER_FL_5_M3_DIN433_REF": "base",
-  "WASHER_FL_6_M3_DIN433_REF": "base",
-  "WASHER_RR_1_M3_DIN433_REF": "base",
-  "WASHER_RR_2_M3_DIN433_REF": "base",
-  "WASHER_RR_3_M3_DIN433_REF": "base",
-  "WASHER_RR_4_M3_DIN433_REF": "base",
-  "WASHER_RR_5_M3_DIN433_REF": "base",
-  "WASHER_RR_6_M3_DIN433_REF": "base",
-  "WASHER_RL_1_M3_DIN433_REF": "base",
-  "WASHER_RL_2_M3_DIN433_REF": "base",
-  "WASHER_RL_3_M3_DIN433_REF": "base",
-  "WASHER_RL_4_M3_DIN433_REF": "base",
-  "WASHER_RL_5_M3_DIN433_REF": "base",
-  "WASHER_RL_6_M3_DIN433_REF": "base",
-  "BOLT_FR_1_M3X14_REF": "base",
-  "BOLT_FR_2_M3X14_REF": "base",
-  "BOLT_FR_3_M3X14_REF": "base",
-  "BOLT_FR_4_M3X14_REF": "base",
-  "BOLT_FR_5_M3X14_REF": "base",
-  "BOLT_FR_6_M3X14_REF": "base",
-  "BOLT_FL_1_M3X14_REF": "base",
-  "BOLT_FL_2_M3X14_REF": "base",
-  "BOLT_FL_3_M3X14_REF": "base",
-  "BOLT_FL_4_M3X14_REF": "base",
-  "BOLT_FL_5_M3X14_REF": "base",
-  "BOLT_FL_6_M3X14_REF": "base",
-  "BOLT_RR_1_M3X14_REF": "base",
-  "BOLT_RR_2_M3X14_REF": "base",
-  "BOLT_RR_3_M3X14_REF": "base",
-  "BOLT_RR_4_M3X14_REF": "base",
-  "BOLT_RR_5_M3X14_REF": "base",
-  "BOLT_RR_6_M3X14_REF": "base",
-  "BOLT_RL_1_M3X14_REF": "base",
-  "BOLT_RL_2_M3X14_REF": "base",
-  "BOLT_RL_3_M3X14_REF": "base",
-  "BOLT_RL_4_M3X14_REF": "base",
-  "BOLT_RL_5_M3X14_REF": "base",
-  "BOLT_RL_6_M3X14_REF": "base"
+  "RR_SHEETCOVER_SCR_M4x30_CRANK_KNEEOUT_1": "RR_thigh",
+  "RR_SHEETCOVER_SCR_M4x30_CRANK_KNEEOUT_2": "RR_thigh",
+  "RR_LAM_SCR_M4x12_ISO10642_CRANK_KNEEOUT_3": "RR_thigh",
+  "RR_LAM_SCR_M4x12_ISO10642_CRANK_KNEEOUT_4": "RR_thigh",
+  "RR_LAM_SCR_M4x12_ISO10642_CRANK_KNEEOUT_5": "RR_thigh",
+  "RR_LAM_SCR_M4x12_ISO10642_CRANK_KNEEOUT_6": "RR_thigh",
+  "RR_LAM_PIN_6x17_PLAIN_GLUED_SFJ6-17": "RR_thigh"
  },
  "links": {
   "base": {
-   "mass_kg": 3.57819,
+   "mass_kg": 3.92786,
    "com_m": [
-    0.00026,
+    0.00024,
     -0.0,
-    -0.00221
+    -0.00197
    ],
    "inertia_kgm2": [
     [
-     0.0268792,
+     0.02883091,
      0.0,
-     -6.748e-05
+     -6.725e-05
     ],
     [
      0.0,
-     0.08724568,
+     0.09951107,
      -0.0
     ],
     [
-     -6.748e-05,
+     -6.725e-05,
      -0.0,
-     0.10409871
+     0.11798606
     ]
    ],
    "principal": [
-    0.02687914,
-    0.08724568,
-    0.10409876
+    0.02883086,
+    0.09951107,
+    0.11798611
    ],
-   "triangles": 80508,
+   "triangles": 67628,
    "collision": [
     "torso",
     "FR_roll_flange",
@@ -762,427 +722,427 @@
    ]
   },
   "FR_hip": {
-   "mass_kg": 0.80351,
+   "mass_kg": 0.80378,
    "com_m": [
-    -0.00356,
+    -0.00358,
     0.00085,
     -0.00023
    ],
    "inertia_kgm2": [
     [
-     0.00057994,
-     -2.34e-06,
-     6.8e-07
+     0.00058003,
+     -2.28e-06,
+     6.9e-07
     ],
     [
-     -2.34e-06,
-     0.00097317,
-     -4.8e-07
+     -2.28e-06,
+     0.00097426,
+     -4.9e-07
     ],
     [
-     6.8e-07,
-     -4.8e-07,
-     0.00073005
+     6.9e-07,
+     -4.9e-07,
+     0.00073114
     ]
    ],
    "principal": [
-    0.00057992,
-    0.00073005,
-    0.00097318
+    0.00058001,
+    0.00073115,
+    0.00097428
    ],
-   "triangles": 26756,
+   "triangles": 26252,
    "collision": [
     "cage",
     "hip_motor"
    ]
   },
   "FR_thigh": {
-   "mass_kg": 1.38395,
+   "mass_kg": 1.3909,
    "com_m": [
     -0.00157,
-    0.02413,
-    -0.03213
+    0.02402,
+    -0.032
    ],
    "inertia_kgm2": [
     [
-     0.0070401,
-     -4.577e-05,
-     -0.00025652
+     0.00704936,
+     -4.512e-05,
+     -0.00025667
     ],
     [
-     -4.577e-05,
-     0.00699325,
-     -0.00113522
+     -4.512e-05,
+     0.00700138,
+     -0.001131
     ],
     [
-     -0.00025652,
-     -0.00113522,
-     0.00168587
+     -0.00025667,
+     -0.001131,
+     0.00169128
     ]
    ],
    "principal": [
-    0.00144113,
-    0.00705196,
-    0.00722613
+    0.00144831,
+    0.00706118,
+    0.00723253
    ],
-   "triangles": 51224,
+   "triangles": 50664,
    "collision": [
     "knee_motor",
     "thigh_plates"
    ]
   },
   "FR_calf": {
-   "mass_kg": 0.29117,
+   "mass_kg": 0.31921,
    "com_m": [
-    0.00103,
-    8e-05,
-    -0.13019
+    0.00024,
+    5e-05,
+    -0.12047
    ],
    "inertia_kgm2": [
     [
-     0.00243127,
-     -6e-08,
-     -3.007e-05
+     0.00278484,
+     -3e-08,
+     -7.81e-06
     ],
     [
-     -6e-08,
-     0.00244653,
-     -4.8e-07
+     -3e-08,
+     0.00280522,
+     9.1e-07
     ],
     [
-     -3.007e-05,
-     -4.8e-07,
-     4.478e-05
+     -7.81e-06,
+     9.1e-07,
+     5.249e-05
     ]
    ],
    "principal": [
-    4.44e-05,
-    0.00243164,
-    0.00244653
+    5.246e-05,
+    0.00278487,
+    0.00280523
    ],
-   "triangles": 29010,
+   "triangles": 28102,
    "collision": [
     "calf_tube",
     "calf_upper_bracket"
    ]
   },
   "RL_hip": {
-   "mass_kg": 0.8035,
+   "mass_kg": 0.80377,
    "com_m": [
-    0.00334,
-    -0.00085,
+    0.00336,
+    -0.00086,
     1e-05
    ],
    "inertia_kgm2": [
     [
-     0.00057998,
-     -1.52e-06,
-     3e-08
+     0.00058007,
+     -1.46e-06,
+     4e-08
     ],
     [
-     -1.52e-06,
-     0.00097443,
+     -1.46e-06,
+     0.00097554,
      3.4e-07
     ],
     [
-     3e-08,
+     4e-08,
      3.4e-07,
-     0.00073126
+     0.00073237
     ]
    ],
    "principal": [
-    0.00057997,
-    0.00073126,
-    0.00097444
+    0.00058006,
+    0.00073236,
+    0.00097554
    ],
-   "triangles": 26756,
+   "triangles": 26252,
    "collision": [
     "cage",
     "hip_motor"
    ]
   },
   "RL_thigh": {
-   "mass_kg": 1.38395,
+   "mass_kg": 1.39091,
    "com_m": [
     -0.00157,
-    -0.02414,
-    -0.03213
+    -0.02403,
+    -0.032
    ],
    "inertia_kgm2": [
     [
-     0.0070401,
-     4.577e-05,
-     -0.00025652
+     0.00704936,
+     4.512e-05,
+     -0.00025667
     ],
     [
-     4.577e-05,
-     0.00699325,
-     0.00113522
+     4.512e-05,
+     0.00700138,
+     0.001131
     ],
     [
-     -0.00025652,
-     0.00113522,
-     0.00168587
+     -0.00025667,
+     0.001131,
+     0.00169128
     ]
    ],
    "principal": [
-    0.00144113,
-    0.00705197,
-    0.00722613
+    0.00144831,
+    0.00706118,
+    0.00723253
    ],
-   "triangles": 51224,
+   "triangles": 50664,
    "collision": [
     "knee_motor",
     "thigh_plates"
    ]
   },
   "RL_calf": {
-   "mass_kg": 0.29117,
+   "mass_kg": 0.31921,
    "com_m": [
-    0.00103,
-    -0.0001,
-    -0.13019
+    0.00024,
+    -6e-05,
+    -0.12047
    ],
    "inertia_kgm2": [
     [
-     0.00243128,
-     6e-08,
-     -3.007e-05
+     0.00278486,
+     4e-08,
+     -7.81e-06
     ],
     [
-     6e-08,
-     0.00244655,
-     4.8e-07
+     4e-08,
+     0.00280524,
+     -9.1e-07
     ],
     [
-     -3.007e-05,
-     4.8e-07,
-     4.478e-05
+     -7.81e-06,
+     -9.1e-07,
+     5.249e-05
     ]
    ],
    "principal": [
-    4.44e-05,
-    0.00243166,
-    0.00244655
+    5.246e-05,
+    0.00278488,
+    0.00280524
    ],
-   "triangles": 29010,
+   "triangles": 28102,
    "collision": [
     "calf_tube",
     "calf_upper_bracket"
    ]
   },
   "FL_hip": {
-   "mass_kg": 0.8035,
+   "mass_kg": 0.80377,
    "com_m": [
-    -0.00356,
-    -0.00085,
+    -0.00358,
+    -0.00086,
     -0.00023
    ],
    "inertia_kgm2": [
     [
-     0.00057994,
-     2.35e-06,
-     6.7e-07
+     0.00058002,
+     2.28e-06,
+     6.9e-07
     ],
     [
-     2.35e-06,
-     0.00097315,
-     4.8e-07
+     2.28e-06,
+     0.00097424,
+     4.9e-07
     ],
     [
-     6.7e-07,
-     4.8e-07,
-     0.00073002
+     6.9e-07,
+     4.9e-07,
+     0.00073112
     ]
    ],
    "principal": [
-    0.00057992,
-    0.00073002,
-    0.00097316
+    0.00058001,
+    0.00073112,
+    0.00097426
    ],
-   "triangles": 26756,
+   "triangles": 26252,
    "collision": [
     "cage",
     "hip_motor"
    ]
   },
   "FL_thigh": {
-   "mass_kg": 1.38395,
+   "mass_kg": 1.39091,
    "com_m": [
     -0.00157,
-    -0.02414,
-    -0.03213
+    -0.02403,
+    -0.032
    ],
    "inertia_kgm2": [
     [
-     0.0070401,
-     4.577e-05,
-     -0.00025652
+     0.00704936,
+     4.512e-05,
+     -0.00025667
     ],
     [
-     4.577e-05,
-     0.00699325,
-     0.00113522
+     4.512e-05,
+     0.00700138,
+     0.001131
     ],
     [
-     -0.00025652,
-     0.00113522,
-     0.00168587
+     -0.00025667,
+     0.001131,
+     0.00169128
     ]
    ],
    "principal": [
-    0.00144113,
-    0.00705196,
-    0.00722613
+    0.00144831,
+    0.00706118,
+    0.00723253
    ],
-   "triangles": 51224,
+   "triangles": 50664,
    "collision": [
     "knee_motor",
     "thigh_plates"
    ]
   },
   "FL_calf": {
-   "mass_kg": 0.29117,
+   "mass_kg": 0.31921,
    "com_m": [
-    0.00103,
-    -0.0001,
-    -0.13019
+    0.00024,
+    -6e-05,
+    -0.12047
    ],
    "inertia_kgm2": [
     [
-     0.00243128,
-     6e-08,
-     -3.007e-05
+     0.00278486,
+     4e-08,
+     -7.81e-06
     ],
     [
-     6e-08,
-     0.00244655,
-     4.8e-07
+     4e-08,
+     0.00280524,
+     -9.1e-07
     ],
     [
-     -3.007e-05,
-     4.8e-07,
-     4.478e-05
+     -7.81e-06,
+     -9.1e-07,
+     5.249e-05
     ]
    ],
    "principal": [
-    4.44e-05,
-    0.00243166,
-    0.00244655
+    5.246e-05,
+    0.00278488,
+    0.00280524
    ],
-   "triangles": 29010,
+   "triangles": 28102,
    "collision": [
     "calf_tube",
     "calf_upper_bracket"
    ]
   },
   "RR_hip": {
-   "mass_kg": 0.80351,
+   "mass_kg": 0.80378,
    "com_m": [
-    0.00334,
+    0.00336,
     0.00085,
     1e-05
    ],
    "inertia_kgm2": [
     [
-     0.00057998,
-     1.52e-06,
-     3e-08
+     0.00058007,
+     1.46e-06,
+     5e-08
     ],
     [
-     1.52e-06,
-     0.00097445,
-     -3.4e-07
+     1.46e-06,
+     0.00097556,
+     -3.3e-07
     ],
     [
-     3e-08,
-     -3.4e-07,
-     0.00073129
+     5e-08,
+     -3.3e-07,
+     0.00073239
     ]
    ],
    "principal": [
-    0.00057998,
-    0.00073129,
-    0.00097446
+    0.00058006,
+    0.00073239,
+    0.00097556
    ],
-   "triangles": 26756,
+   "triangles": 26252,
    "collision": [
     "cage",
     "hip_motor"
    ]
   },
   "RR_thigh": {
-   "mass_kg": 1.38395,
+   "mass_kg": 1.3909,
    "com_m": [
     -0.00157,
-    0.02413,
-    -0.03213
+    0.02402,
+    -0.032
    ],
    "inertia_kgm2": [
     [
-     0.0070401,
-     -4.577e-05,
-     -0.00025652
+     0.00704936,
+     -4.512e-05,
+     -0.00025667
     ],
     [
-     -4.577e-05,
-     0.00699325,
-     -0.00113522
+     -4.512e-05,
+     0.00700138,
+     -0.001131
     ],
     [
-     -0.00025652,
-     -0.00113522,
-     0.00168587
+     -0.00025667,
+     -0.001131,
+     0.00169128
     ]
    ],
    "principal": [
-    0.00144113,
-    0.00705196,
-    0.00722613
+    0.00144831,
+    0.00706118,
+    0.00723253
    ],
-   "triangles": 51224,
+   "triangles": 50664,
    "collision": [
     "knee_motor",
     "thigh_plates"
    ]
   },
   "RR_calf": {
-   "mass_kg": 0.29117,
+   "mass_kg": 0.31921,
    "com_m": [
-    0.00103,
-    8e-05,
-    -0.13019
+    0.00024,
+    5e-05,
+    -0.12047
    ],
    "inertia_kgm2": [
     [
-     0.00243127,
-     -6e-08,
-     -3.007e-05
+     0.00278484,
+     -3e-08,
+     -7.81e-06
     ],
     [
-     -6e-08,
-     0.00244653,
-     -4.8e-07
+     -3e-08,
+     0.00280522,
+     9.1e-07
     ],
     [
-     -3.007e-05,
-     -4.8e-07,
-     4.478e-05
+     -7.81e-06,
+     9.1e-07,
+     5.249e-05
     ]
    ],
    "principal": [
-    4.44e-05,
-    0.00243164,
-    0.00244653
+    5.246e-05,
+    0.00278487,
+    0.00280523
    ],
-   "triangles": 29010,
+   "triangles": 28102,
    "collision": [
     "calf_tube",
     "calf_upper_bracket"
    ]
   }
  },
- "cad_mass_kg": 13.4927,
+ "cad_mass_kg": 13.9834,
  "electronics_kg": 3.2,
  "electronics_com_mm": [
   -18.8,
@@ -1190,11 +1150,11 @@
   -18.2
  ],
  "fasteners_est_kg": 0.18,
- "total_mass_kg": 16.8727,
- "total_mass_payload5kg_kg": 18.6727,
+ "total_mass_kg": 17.3634,
+ "total_mass_payload5kg_kg": 19.1634,
  "com_mesh_vs_fusion_mm": {
   "max": 0.066,
-  "mean": 0.0043
+  "mean": 0.0044
  },
  "legs": {
   "FR": {

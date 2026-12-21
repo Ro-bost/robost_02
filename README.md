@@ -1,14 +1,14 @@
 # URDF and Stair Map Updates
 
-MuJoCo simulation for the **robost_hw quadruped** (RS06 r11, URDF v14), with an updated URDF and a stair map based on measured dimensions. Robot and terrain construction are independent of the controller, so the same scene can be used for reinforcement learning or MPC development.
+MuJoCo simulation for the **robost_hw quadruped** (RS06 r11, URDF v15), with an updated URDF and a stair map based on measured dimensions. Robot and terrain construction are independent of the controller, so the same scene can be used for reinforcement learning or MPC development.
 
 ## Preview
 
-### Current robot: robost_hw (RS06 r11, URDF v14)
+### Current robot: robost_hw (RS06 r11, URDF v15)
 
 ![robost_hw URDF rendered in MuJoCo in the standing pose](assets/images/robost_hw_robot.png)
 
-The supplied robost_hw URDF v14 and STL meshes (hybrid leg R6, bent-shell torso), rendered in the standing pose.
+The supplied robost_hw URDF v15 (2026-12-15) and STL meshes (2026-11-25 leg with sheet-metal crank and cover, R3 shell torso), rendered in the standing pose.
 
 ### Robot and stair scene
 
@@ -20,7 +20,7 @@ The robot at its initial standing pose beside the complete 18 cm stair course, i
 
 | Parameter | Default |
 |---|---|
-| Robot mass, including electronics | 16.873105 kg |
+| Robot mass, including electronics | 17.363843 kg |
 | Actuated joints | 12 |
 | Hip / thigh / calf torque limits | 17 / 23 / 30 Nm |
 | Lower tread to nosing top / rear riser to nosing tip | 18 / 32 cm |

@@ -1,5 +1,5 @@
 <?xml version="1.0" ?>
-<robot name="robost_hw">
+<robot name="rs06_quadruped">
   <material name="ppa">
     <color rgba="0.282353 0.286275 0.298039 1"/>
   </material>
@@ -20,9 +20,9 @@
   </material>
   <link name="base">
     <inertial>
-      <origin xyz="0.000261171 -7.84779e-18 -0.0022091" rpy="0 0 0"/>
-      <mass value="3.57819"/>
-      <inertia ixx="0.0268792" ixy="1.56059e-09" ixz="-6.74807e-05" iyy="0.0872457" iyz="-4.25127e-18" izz="0.104099"/>
+      <origin xyz="0.00023792 -3.99689e-17 -0.00196569" rpy="0 0 0"/>
+      <mass value="3.92786"/>
+      <inertia ixx="0.0288309" ixy="1.56131e-09" ixz="-6.72532e-05" iyy="0.0995111" iyz="-4.01338e-18" izz="0.117986"/>
     </inertial>
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0"/>
@@ -298,9 +298,9 @@
   </joint>
   <link name="FR_hip">
     <inertial>
-      <origin xyz="-0.00356059 0.000853713 -0.000234923" rpy="0 0 0"/>
-      <mass value="0.803509"/>
-      <inertia ixx="0.000579939" ixy="-2.34421e-06" ixz="6.75314e-07" iyy="0.000973169" iyz="-4.82916e-07" izz="0.000730047"/>
+      <origin xyz="-0.00358154 0.000854987 -0.000234333" rpy="0 0 0"/>
+      <mass value="0.80378"/>
+      <inertia ixx="0.000580026" ixy="-2.28335e-06" ixz="6.93708e-07" iyy="0.000974263" iyz="-4.89544e-07" izz="0.000731145"/>
     </inertial>
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0"/>
@@ -324,9 +324,9 @@
       <material name="steel"/>
     </visual>
     <collision name="cage">
-      <origin xyz="-0.00350362 -0.001847 3.63731e-06" rpy="0 0 0"/>
+      <origin xyz="-0.00350461 -0.001847 3.63731e-06" rpy="0 0 0"/>
       <geometry>
-        <box size="0.115993 0.055006 0.108968"/>
+        <box size="0.115991 0.055006 0.108968"/>
       </geometry>
     </collision>
     <collision name="hip_motor">
@@ -338,9 +338,9 @@
   </link>
   <link name="FR_thigh">
     <inertial>
-      <origin xyz="-0.00157332 0.0241305 -0.0321301" rpy="0 0 0"/>
-      <mass value="1.38395"/>
-      <inertia ixx="0.0070401" ixy="-4.57666e-05" ixz="-0.00025652" iyy="0.00699325" iyz="-0.00113522" izz="0.00168587"/>
+      <origin xyz="-0.00156751 0.0240205 -0.031998" rpy="0 0 0"/>
+      <mass value="1.3909"/>
+      <inertia ixx="0.00704936" ixy="-4.51213e-05" ixz="-0.000256671" iyy="0.00700138" iyz="-0.001131" izz="0.00169128"/>
     </inertial>
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0"/>
@@ -385,9 +385,9 @@
   </link>
   <link name="FR_calf">
     <inertial>
-      <origin xyz="0.00103222 8.4809e-05 -0.130194" rpy="0 0 0"/>
-      <mass value="0.291174"/>
-      <inertia ixx="0.00243127" ixy="-5.57627e-08" ixz="-3.00723e-05" iyy="0.00244653" iyz="-4.78791e-07" izz="4.47812e-05"/>
+      <origin xyz="0.000236149 4.85424e-05 -0.120475" rpy="0 0 0"/>
+      <mass value="0.319215"/>
+      <inertia ixx="0.00278484" ixy="-3.49891e-08" ixz="-7.81068e-06" iyy="0.00280522" iyz="9.05213e-07" izz="5.24861e-05"/>
     </inertial>
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0"/>
@@ -424,9 +424,9 @@
       </geometry>
     </collision>
     <collision name="calf_upper_bracket">
-      <origin xyz="0.00363825 -7.12891e-05 -0.011983" rpy="0 0 0"/>
+      <origin xyz="0.000730337 -4.628e-05 -0.025418" rpy="0 0 0"/>
       <geometry>
-        <box size="0.0473726 0.01791 0.10013"/>
+        <box size="0.0532077 0.026 0.136175"/>
       </geometry>
     </collision>
   </link>
@@ -475,9 +475,9 @@
   </joint>
   <link name="FL_hip">
     <inertial>
-      <origin xyz="-0.00356034 -0.00085391 -0.00023489" rpy="0 0 0"/>
-      <mass value="0.803498"/>
-      <inertia ixx="0.000579936" ixy="2.34514e-06" ixz="6.67024e-07" iyy="0.000973149" iyz="4.82329e-07" izz="0.000730018"/>
+      <origin xyz="-0.00358129 -0.000855191 -0.000234308" rpy="0 0 0"/>
+      <mass value="0.803769"/>
+      <inertia ixx="0.000580023" ixy="2.28422e-06" ixz="6.85219e-07" iyy="0.000974243" iyz="4.89006e-07" izz="0.000731116"/>
     </inertial>
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0"/>
@@ -501,9 +501,9 @@
       <material name="steel"/>
     </visual>
     <collision name="cage">
-      <origin xyz="-0.00350362 0.001847 3.63731e-06" rpy="0 0 0"/>
+      <origin xyz="-0.00350461 0.001847 3.63731e-06" rpy="0 0 0"/>
       <geometry>
-        <box size="0.115993 0.055006 0.108968"/>
+        <box size="0.115991 0.055006 0.108968"/>
       </geometry>
     </collision>
     <collision name="hip_motor">
@@ -515,9 +515,9 @@
   </link>
   <link name="FL_thigh">
     <inertial>
-      <origin xyz="-0.00157331 -0.0241411 -0.03213" rpy="0 0 0"/>
-      <mass value="1.38395"/>
-      <inertia ixx="0.0070401" ixy="4.57667e-05" ixz="-0.00025652" iyy="0.00699325" iyz="0.00113522" izz="0.00168587"/>
+      <origin xyz="-0.00156751 -0.0240312 -0.031998" rpy="0 0 0"/>
+      <mass value="1.39091"/>
+      <inertia ixx="0.00704936" ixy="4.51215e-05" ixz="-0.000256671" iyy="0.00700138" iyz="0.001131" izz="0.00169128"/>
     </inertial>
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0"/>
@@ -562,9 +562,9 @@
   </link>
   <link name="FL_calf">
     <inertial>
-      <origin xyz="0.0010324 -9.5541e-05 -0.130194" rpy="0 0 0"/>
-      <mass value="0.291174"/>
-      <inertia ixx="0.00243128" ixy="5.59336e-08" ixz="-3.00686e-05" iyy="0.00244655" iyz="4.77077e-07" izz="4.47802e-05"/>
+      <origin xyz="0.000236317 -5.92697e-05 -0.120475" rpy="0 0 0"/>
+      <mass value="0.319215"/>
+      <inertia ixx="0.00278486" ixy="3.51738e-08" ixz="-7.80644e-06" iyy="0.00280524" iyz="-9.07079e-07" izz="5.24851e-05"/>
     </inertial>
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0"/>
@@ -601,9 +601,9 @@
       </geometry>
     </collision>
     <collision name="calf_upper_bracket">
-      <origin xyz="0.00363825 6.06092e-05 -0.011983" rpy="0 0 0"/>
+      <origin xyz="0.000730348 3.56e-05 -0.025418" rpy="0 0 0"/>
       <geometry>
-        <box size="0.0473725 0.01791 0.10013"/>
+        <box size="0.0532077 0.026 0.136175"/>
       </geometry>
     </collision>
   </link>
@@ -652,9 +652,9 @@
   </joint>
   <link name="RR_hip">
     <inertial>
-      <origin xyz="0.00333659 0.000853713 1.18191e-05" rpy="0 0 0"/>
-      <mass value="0.803509"/>
-      <inertia ixx="0.000579983" ixy="1.52135e-06" ixz="3.48905e-08" iyy="0.000974455" iyz="-3.41383e-07" izz="0.000731288"/>
+      <origin xyz="0.00335761 0.000854987 1.13044e-05" rpy="0 0 0"/>
+      <mass value="0.80378"/>
+      <inertia ixx="0.00058007" ixy="1.46026e-06" ixz="4.96219e-08" iyy="0.000975556" iyz="-3.34984e-07" izz="0.000732394"/>
     </inertial>
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0"/>
@@ -678,9 +678,9 @@
       <material name="steel"/>
     </visual>
     <collision name="cage">
-      <origin xyz="0.00350362 -0.001847 -3.63731e-06" rpy="0 0 0"/>
+      <origin xyz="0.00350461 -0.001847 -3.63731e-06" rpy="0 0 0"/>
       <geometry>
-        <box size="0.115993 0.055006 0.108968"/>
+        <box size="0.115991 0.055006 0.108968"/>
       </geometry>
     </collision>
     <collision name="hip_motor">
@@ -692,9 +692,9 @@
   </link>
   <link name="RR_thigh">
     <inertial>
-      <origin xyz="-0.00157332 0.0241305 -0.0321301" rpy="0 0 0"/>
-      <mass value="1.38395"/>
-      <inertia ixx="0.0070401" ixy="-4.57666e-05" ixz="-0.00025652" iyy="0.00699325" iyz="-0.00113522" izz="0.00168587"/>
+      <origin xyz="-0.00156751 0.0240205 -0.031998" rpy="0 0 0"/>
+      <mass value="1.3909"/>
+      <inertia ixx="0.00704936" ixy="-4.51212e-05" ixz="-0.000256671" iyy="0.00700138" iyz="-0.001131" izz="0.00169128"/>
     </inertial>
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0"/>
@@ -739,9 +739,9 @@
   </link>
   <link name="RR_calf">
     <inertial>
-      <origin xyz="0.00103222 8.48089e-05 -0.130194" rpy="0 0 0"/>
-      <mass value="0.291174"/>
-      <inertia ixx="0.00243127" ixy="-5.57627e-08" ixz="-3.00723e-05" iyy="0.00244653" iyz="-4.78792e-07" izz="4.47812e-05"/>
+      <origin xyz="0.000236149 4.85423e-05 -0.120475" rpy="0 0 0"/>
+      <mass value="0.319215"/>
+      <inertia ixx="0.00278484" ixy="-3.49892e-08" ixz="-7.81071e-06" iyy="0.00280522" iyz="9.0521e-07" izz="5.24861e-05"/>
     </inertial>
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0"/>
@@ -778,9 +778,9 @@
       </geometry>
     </collision>
     <collision name="calf_upper_bracket">
-      <origin xyz="0.00363825 -7.12892e-05 -0.011983" rpy="0 0 0"/>
+      <origin xyz="0.000730335 -4.62801e-05 -0.0254181" rpy="0 0 0"/>
       <geometry>
-        <box size="0.0473726 0.01791 0.10013"/>
+        <box size="0.0532077 0.026 0.136175"/>
       </geometry>
     </collision>
   </link>
@@ -829,9 +829,9 @@
   </joint>
   <link name="RL_hip">
     <inertial>
-      <origin xyz="0.00333634 -0.00085391 1.17836e-05" rpy="0 0 0"/>
-      <mass value="0.803498"/>
-      <inertia ixx="0.000579981" ixy="-1.52225e-06" ixz="2.66523e-08" iyy="0.000974435" iyz="3.42005e-07" izz="0.00073126"/>
+      <origin xyz="0.00335736 -0.000855191 1.12765e-05" rpy="0 0 0"/>
+      <mass value="0.803769"/>
+      <inertia ixx="0.000580067" ixy="-1.4611e-06" ixz="4.11821e-08" iyy="0.000975536" iyz="3.35558e-07" izz="0.000732365"/>
     </inertial>
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0"/>
@@ -855,9 +855,9 @@
       <material name="steel"/>
     </visual>
     <collision name="cage">
-      <origin xyz="0.00350362 0.001847 -3.63731e-06" rpy="0 0 0"/>
+      <origin xyz="0.00350461 0.001847 -3.63731e-06" rpy="0 0 0"/>
       <geometry>
-        <box size="0.115993 0.055006 0.108968"/>
+        <box size="0.115991 0.055006 0.108968"/>
       </geometry>
     </collision>
     <collision name="hip_motor">
@@ -869,9 +869,9 @@
   </link>
   <link name="RL_thigh">
     <inertial>
-      <origin xyz="-0.00157332 -0.0241411 -0.0321301" rpy="0 0 0"/>
-      <mass value="1.38395"/>
-      <inertia ixx="0.0070401" ixy="4.57667e-05" ixz="-0.00025652" iyy="0.00699325" iyz="0.00113522" izz="0.00168587"/>
+      <origin xyz="-0.00156751 -0.0240312 -0.031998" rpy="0 0 0"/>
+      <mass value="1.39091"/>
+      <inertia ixx="0.00704936" ixy="4.51215e-05" ixz="-0.000256671" iyy="0.00700138" iyz="0.001131" izz="0.00169128"/>
     </inertial>
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0"/>
@@ -916,9 +916,9 @@
   </link>
   <link name="RL_calf">
     <inertial>
-      <origin xyz="0.0010324 -9.55408e-05 -0.130194" rpy="0 0 0"/>
-      <mass value="0.291174"/>
-      <inertia ixx="0.00243128" ixy="5.59335e-08" ixz="-3.00687e-05" iyy="0.00244655" iyz="4.77077e-07" izz="4.47802e-05"/>
+      <origin xyz="0.00023632 -5.92695e-05 -0.120475" rpy="0 0 0"/>
+      <mass value="0.319215"/>
+      <inertia ixx="0.00278486" ixy="3.51738e-08" ixz="-7.80648e-06" iyy="0.00280524" iyz="-9.07077e-07" izz="5.24851e-05"/>
     </inertial>
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0"/>
@@ -955,9 +955,9 @@
       </geometry>
     </collision>
     <collision name="calf_upper_bracket">
-      <origin xyz="0.00363825 6.06093e-05 -0.011983" rpy="0 0 0"/>
+      <origin xyz="0.000730346 3.56002e-05 -0.0254181" rpy="0 0 0"/>
       <geometry>
-        <box size="0.0473725 0.01791 0.10013"/>
+        <box size="0.0532077 0.026 0.136175"/>
       </geometry>
     </collision>
   </link>

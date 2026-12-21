@@ -1,0 +1,77 @@
+[
+ {
+  "file": "rs06_quadruped.xml",
+  "nbody": 33,
+  "njnt": 13,
+  "ngeom": 89,
+  "nu": 12,
+  "mass": 17.3638,
+  "stand_after_2s_z": 0.3862,
+  "max_abs_tau": 5.78,
+  "ncon": 4,
+  "joint_order": [
+   "FR_hip_joint",
+   "FR_thigh_joint",
+   "FR_calf_joint",
+   "FL_hip_joint",
+   "FL_thigh_joint",
+   "FL_calf_joint",
+   "RR_hip_joint",
+   "RR_thigh_joint",
+   "RR_calf_joint",
+   "RL_hip_joint",
+   "RL_thigh_joint",
+   "RL_calf_joint"
+  ]
+ },
+ {
+  "file": "rs06_quadruped_peak.xml",
+  "nbody": 33,
+  "njnt": 13,
+  "ngeom": 89,
+  "nu": 12,
+  "mass": 17.3638,
+  "stand_after_2s_z": 0.3862,
+  "max_abs_tau": 5.78,
+  "ncon": 4,
+  "joint_order": [
+   "FR_hip_joint",
+   "FR_thigh_joint",
+   "FR_calf_joint",
+   "FL_hip_joint",
+   "FL_thigh_joint",
+   "FL_calf_joint",
+   "RR_hip_joint",
+   "RR_thigh_joint",
+   "RR_calf_joint",
+   "RL_hip_joint",
+   "RL_thigh_joint",
+   "RL_calf_joint"
+  ]
+ },
+ {
+  "file": "rs06_quadruped_payload5kg.xml",
+  "nbody": 24,
+  "njnt": 13,
+  "ngeom": 87,
+  "nu": 12,
+  "mass": 19.1638,
+  "stand_after_2s_z": 0.3851,
+  "max_abs_tau": 6.35,
+  "ncon": 4,
+  "joint_order": [
+   "FR_hip_joint",
+   "FR_thigh_joint",
+   "FR_calf_joint",
+   "FL_hip_joint",
+   "FL_thigh_joint",
+   "FL_calf_joint",
+   "RR_hip_joint",
+   "RR_thigh_joint",
+   "RR_calf_joint",
+   "RL_hip_joint",
+   "RL_thigh_joint",
+   "RL_calf_joint"
+  ]
+ }
+]

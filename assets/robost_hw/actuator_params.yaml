@@ -1,4 +1,4 @@
-# robost_hw (RS06 r11, URDF v14) — 액추에이터 · 접촉 · 무작위화 파라미터 (2026-10-27)
+# robost_hw (RS06 r11, URDF v15) — 액추에이터 · 접촉 · 무작위화 파라미터 (2026-10-27, URDF v15 2026-12-15)
 # "est" = 추정값 (실측 없음). 실물 측정 뒤 바꿀 것. 단위 SI (N.m, rad, rad/s, kg.m^2).
 # 조인트 이름: {FR,FL,RR,RL}_{hip,thigh,calf}_joint (hip = 롤 x축, thigh = 피치 y축, calf = 무릎 y축)
 
@@ -55,7 +55,7 @@ joints:
 
 joint_soft_limits_deg:          # URDF safety_controller 와 같은 의미
   calf_phi: [50, 140]           # 하드 한계는 50 – 145
-  thigh: [-150, 150]            # v5 에서 몸통 옆면 틈 8 mm 확보. v14 (판금 허벅지 · 절곡 통 몸통) 는 간섭 검사 안 함
+  thigh: [-150, 150]            # v5 에서 몸통 옆면 틈 8 mm 확보. v14 · v15 (판금 허벅지 · 판금 크랭크) 는 간섭 검사 안 함
 
 operating_limits:
   yaw_rate_command_max: 1.5     # rad/s. 2.0 이면 롤 권선 152 C > 145 C. 2분 이내면 3.0 까지 (v5 18.1 kg 기준 분석)
@@ -70,13 +70,13 @@ contact:
 
 domain_randomization_suggested:
   link_mass_scale: [0.9, 1.1]
-  payload_extra_kg: [-0.5, 1.0]         # 전장 3.2 kg (사용자 지정, 배치 예상도 질량 비례 축소, est). 총 16.87 kg. 시뮬레이션 가정 5.0 kg 판 (총 18.67 kg) 은 robost_hw_payload5kg.urdf
+  payload_extra_kg: [-0.5, 1.0]         # 전장 3.2 kg (사용자 지정, 배치 예상도 질량 비례 축소, est). 총 17.36 kg. 시뮬레이션 가정 5.0 kg 판 (총 19.16 kg) 은 robost_hw_payload5kg.urdf
   base_com_offset_m: [-0.02, 0.02]      # est. AGX 앞 / 뒤 배치 미정 (뒤집으면 전장 무게중심 +0.018 m 앞으로)
   motor_strength_scale: [0.85, 1.05]    # est
   joint_friction_scale: [0.5, 2.0]      # est
   joint_damping_scale: [0.5, 2.0]       # est
   action_latency_s: [0.0, 0.01]         # est (CAN)
-  joint_position_offset_rad: [-0.03, 0.03]   # est. 다리 탄성 흉내. v5 PPA-CF 다리 FEA (트롯 발끝 처짐 약 12 mm) 기준, v14 하이브리드 다리는 FEA 없음
+  joint_position_offset_rad: [-0.03, 0.03]   # est. 다리 탄성 흉내. v5 PPA-CF 다리 FEA (트롯 발끝 처짐 약 12 mm) 기준, v14 · v15 다리는 FEA 없음
   imu_noise: {gyro_rad_s: 0.01, acc_m_s2: 0.05}   # est
 
 sensors:                        # URDF fixed 프레임 (base 기준, m)
