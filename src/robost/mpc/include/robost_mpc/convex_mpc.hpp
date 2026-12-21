@@ -12,6 +12,7 @@
 #pragma once
 
 #include <array>
+#include <memory>
 #include <vector>
 
 #include <Eigen/Dense>
@@ -51,9 +52,6 @@ struct MpcParams {
   Vec12 state_weights =
       (Vec12() << 6.0, 6.0, 60.0, 12.0, 12.0, 300.0, 0.0, 0.0, 1.8, 6.0, 6.0, 0.6).finished();
   double input_weight = 1e-4;  // K = alpha * I
-
-  // Solid box inertia: I = m/12 * diag(W^2+H^2, L^2+H^2, L^2+W^2).
-  static Mat3 BoxInertia(double mass, double length, double width, double height);
 };
 
 struct MpcProblem {
@@ -84,11 +82,19 @@ class ConvexMpc {
 
   // Exact zero-order-hold discretization of [A_c, B_c] (Eq. 25).
   void Discretize(const Mat13& Ac, const Mat13x12& Bc, Mat13* Ad, Mat13x12* Bd) const;
+  // The same in two parts: exp([[Ac I]; [0 0]] dt) = [[Ad G]; [0 I]] does not depend on B,
+  // and Bd = G Bc for any Bc. One matrix exponential per solve instead of one per step.
+  void DiscretizeA(const Mat13& Ac, Mat13* Ad, Mat13* G) const;
 
   const MpcParams& params() const { return params_; }
+  void set_mu(double mu) { params_.mu = mu; }  // takes effect at the next solve
 
  private:
   MpcParams params_;
+  // OSQP solver kept between solves (same sparsity every time): the data is updated in
+  // place and the previous solution warm-starts the next solve.
+  struct Workspace;
+  mutable std::shared_ptr<Workspace> ws_;
 };
 
 Mat3 RotZ(double yaw);

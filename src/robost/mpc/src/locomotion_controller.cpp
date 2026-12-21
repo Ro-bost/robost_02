@@ -86,7 +86,7 @@ JointCommand LocomotionController::Update(long tick, const RobotState& s) {
   if (tick % cfg_.ticks_per_solve == 0 || (check && landed)) RunMpc(tick, segment_pos, s);
 
   Vec12 tau;
-  JointCommand motor;  // motor-side PD of the swing legs (motor_pd); tau_ff set at the end
+  JointCommand motor;  // motor-side PD of the swing legs; tau_ff set at the end
   const Mat3 Rt = s.R.transpose();
   // Body acceleration of the MPC's single rigid body under the held forces (base origin
   // taken at the CoM): a = sum f / m + g, I w_dot = sum r x f - w x I w (world frame).
@@ -171,7 +171,7 @@ JointCommand LocomotionController::Update(long tick, const RobotState& s) {
         force += lambda * (a_ref - Jb_dot * s.qd_leg[leg]);
       }
       tau_leg = Jb.transpose() * force + s.leg_bias[leg];
-      if (cfg_.motor_pd) {
+      {
         // The motors carry the diagonal of the swing law's joint stiffness and damping
         // around the joint targets (linearized IK of the body-frame reference); the host
         // keeps the rest: tau_ff = tau - (its PD part at the host's state).

@@ -27,14 +27,6 @@ Mat3 Skew(const Vec3& v) {
   return S;
 }
 
-Mat3 MpcParams::BoxInertia(double mass, double length, double width, double height) {
-  const double k = mass / 12.0;
-  return Eigen::Vector3d(k * (width * width + height * height),
-                         k * (length * length + height * height),
-                         k * (length * length + width * width))
-      .asDiagonal();
-}
-
 // ---------------------------------------------------------------------------
 // 1. System model (paper Eq. 16):
 //
@@ -79,6 +71,16 @@ void ConvexMpc::Discretize(const Mat13& Ac, const Mat13x12& Bc, Mat13* Ad, Mat13
   *Bd = E.block(0, kModelDim, kModelDim, kInputDim);
 }
 
+void ConvexMpc::DiscretizeA(const Mat13& Ac, Mat13* Ad, Mat13* G) const {
+  constexpr int n = 2 * kModelDim;
+  Eigen::MatrixXd M = Eigen::MatrixXd::Zero(n, n);
+  M.block(0, 0, kModelDim, kModelDim) = Ac;
+  M.block(0, kModelDim, kModelDim, kModelDim) = Mat13::Identity();
+  const Eigen::MatrixXd E = (M * params_.dt).exp();
+  *Ad = E.block(0, 0, kModelDim, kModelDim);
+  *G = E.block(0, kModelDim, kModelDim, kModelDim);
+}
+
 namespace {
 
 using SpMat = Eigen::SparseMatrix<OSQPFloat, Eigen::ColMajor, OSQPInt>;
@@ -93,6 +95,18 @@ OSQPCscMatrix ToOsqp(SpMat& m) {
 }
 
 }  // namespace
+
+struct ConvexMpc::Workspace {
+  OSQPSolver* solver = nullptr;
+  SpMat P, A;  // the matrices the solver was set up with
+  OSQPInt P_nnz = -1, A_nnz = -1;
+  void Reset() {
+    if (solver) osqp_cleanup(solver);
+    solver = nullptr;
+    P_nnz = A_nnz = -1;
+  }
+  ~Workspace() { Reset(); }
+};
 
 // ---------------------------------------------------------------------------
 // 2b. Condensed QP over U = [u0; ...; u_{k-1}]:
@@ -120,6 +134,8 @@ MpcSolution ConvexMpc::Solve(const MpcProblem& problem) const {
   const double yaw = problem.x0(2);
   const Mat13 Ac = ContinuousA(yaw);
   Mat13 Ad;
+  Mat13 G;
+  DiscretizeA(Ac, &Ad, &G);
   std::vector<Mat13x12> Bd_steps(k);
   for (int j = 0; j < k; ++j) {
     const bool per_step = j < static_cast<int>(problem.r_foot_steps.size());
@@ -128,7 +144,7 @@ MpcSolution ConvexMpc::Solve(const MpcProblem& problem) const {
       continue;
     }
     const FootArray& r_f = per_step ? problem.r_foot_steps[j] : problem.r_foot;
-    Discretize(Ac, ContinuousB(yaw, r_f), &Ad, &Bd_steps[j]);
+    Bd_steps[j] = G * ContinuousB(yaw, r_f);
   }
 
   // Prediction matrices.
@@ -154,19 +170,21 @@ MpcSolution ConvexMpc::Solve(const MpcProblem& problem) const {
     L_diag.segment(i * nx, kStateDim) = params_.state_weights;
     X_ref.segment(i * nx, nx) << problem.x_ref.col(i), -params_.gravity;
   }
-  const Eigen::MatrixXd BtL = B_qp.transpose() * L_diag.asDiagonal();
-  Eigen::MatrixXd H = 2.0 * BtL * B_qp;
+  // H = 2 (B^T L B + K): only its upper triangle is used, so build it as a symmetric rank
+  // update of W = sqrt(L) B (half the work of the full product).
+  const Eigen::MatrixXd W = L_diag.cwiseSqrt().asDiagonal() * B_qp;
+  Eigen::MatrixXd H = Eigen::MatrixXd::Zero(n_var, n_var);
+  H.selfadjointView<Eigen::Upper>().rankUpdate(W.transpose(), 2.0);
   H.diagonal().array() += 2.0 * params_.input_weight;
-  Eigen::VectorXd q = 2.0 * BtL * (A_qp * x0 - X_ref);
+  Eigen::VectorXd q = 2.0 * B_qp.transpose() * (L_diag.asDiagonal() * (A_qp * x0 - X_ref));
 
-  // OSQP takes the upper triangle of H.
-  std::vector<Eigen::Triplet<OSQPFloat, OSQPInt>> trip;
-  trip.reserve(n_var * (n_var + 1) / 2);
+  // OSQP takes the upper triangle of H, every entry (zeros too): a fixed sparsity pattern,
+  // whose CSC values are simply the upper triangle column by column.
+  std::vector<OSQPFloat> P_values;
+  P_values.reserve(n_var * (n_var + 1) / 2);
   for (int col = 0; col < n_var; ++col)
-    for (int row = 0; row <= col; ++row)
-      if (H(row, col) != 0.0) trip.emplace_back(row, col, H(row, col));
-  SpMat P(n_var, n_var);
-  P.setFromTriplets(trip.begin(), trip.end());
+    for (int row = 0; row <= col; ++row) P_values.push_back(H(row, col));
+  std::vector<Eigen::Triplet<OSQPFloat, OSQPInt>> trip;
 
   // Friction cone + normal force bounds.
   const int n_con = 5 * kNumLegs * k;
@@ -191,28 +209,59 @@ MpcSolution ConvexMpc::Solve(const MpcProblem& problem) const {
   SpMat A_con(n_con, n_var);
   A_con.setFromTriplets(trip.begin(), trip.end());
 
-  // Solve. A fresh setup per call keeps the example simple; for speed keep the
-  // solver alive and use osqp_update_data_mat / osqp_update_data_vec instead.
-  OSQPCscMatrix P_csc = ToOsqp(P);
-  OSQPCscMatrix A_csc = ToOsqp(A_con);
-  OSQPSettings settings;
-  osqp_set_default_settings(&settings);
-  settings.verbose = 0;
-  settings.eps_abs = 1e-5;
-  settings.eps_rel = 1e-5;
-  settings.max_iter = 4000;
-  settings.polishing = 0;
-
-  OSQPSolver* solver = nullptr;
-  if (osqp_setup(&solver, &P_csc, q.data(), &A_csc, lo.data(), hi.data(), n_con, n_var,
-                 &settings) == 0) {
-    osqp_solve(solver);
-    sol.status = static_cast<int>(solver->info->status_val);
-    sol.iterations = static_cast<int>(solver->info->iter);
-    sol.ok = sol.status == OSQP_SOLVED || sol.status == OSQP_SOLVED_INACCURATE;
-    if (sol.ok) sol.forces = Eigen::Map<const Vec12>(solver->solution->x);
+  // Solve. The first call sets OSQP up; later calls update P, q, A, bounds in place (same
+  // pattern) and OSQP warm-starts from the previous solution.
+  A_con.makeCompressed();
+  if (!ws_) ws_ = std::make_shared<Workspace>();
+  Workspace& w = *ws_;
+  const OSQPInt P_nnz = static_cast<OSQPInt>(P_values.size());
+  bool ready = w.solver != nullptr && w.P_nnz == P_nnz && w.A_nnz == A_con.nonZeros();
+  if (ready) {
+    ready = osqp_update_data_mat(w.solver, P_values.data(), OSQP_NULL, P_nnz,
+                                 A_con.valuePtr(), OSQP_NULL, A_con.nonZeros()) == 0 &&
+            osqp_update_data_vec(w.solver, q.data(), lo.data(), hi.data()) == 0;
   }
-  osqp_cleanup(solver);
+  if (!ready) {
+    w.Reset();
+    std::vector<Eigen::Triplet<OSQPFloat, OSQPInt>> p_trip;
+    p_trip.reserve(P_values.size());
+    for (int col = 0, i = 0; col < n_var; ++col)
+      for (int row = 0; row <= col; ++row) p_trip.emplace_back(row, col, P_values[i++]);
+    w.P.resize(n_var, n_var);
+    w.P.setFromTriplets(p_trip.begin(), p_trip.end());  // keeps explicit zeros
+    w.P.makeCompressed();
+    w.A = A_con;
+    OSQPCscMatrix P_csc = ToOsqp(w.P);
+    OSQPCscMatrix A_csc = ToOsqp(w.A);
+    OSQPSettings settings;
+    osqp_set_default_settings(&settings);
+    settings.verbose = 0;
+    settings.eps_abs = 1e-5;
+    settings.eps_rel = 1e-5;
+    settings.max_iter = 4000;
+    settings.polishing = 0;
+    settings.warm_starting = 1;
+    if (osqp_setup(&w.solver, &P_csc, q.data(), &A_csc, lo.data(), hi.data(), n_con, n_var,
+                   &settings) != 0) {
+      w.Reset();
+    } else {
+      // The in-place updates write P_values in this exact order: only when every entry of
+      // the upper triangle is stored; otherwise set up again next time.
+      w.P_nnz = w.P.nonZeros() == P_nnz ? P_nnz : -1;
+      w.A_nnz = A_con.nonZeros();
+    }
+  }
+  if (w.solver) {
+    osqp_solve(w.solver);
+    sol.status = static_cast<int>(w.solver->info->status_val);
+    sol.iterations = static_cast<int>(w.solver->info->iter);
+    sol.ok = sol.status == OSQP_SOLVED || sol.status == OSQP_SOLVED_INACCURATE;
+    if (sol.ok) {
+      sol.forces = Eigen::Map<const Vec12>(w.solver->solution->x);
+    } else {
+      w.Reset();  // start the next solve cold
+    }
+  }
 
   sol.solve_ms =
       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start)

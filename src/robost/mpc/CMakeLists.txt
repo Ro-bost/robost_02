@@ -8,6 +8,13 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 option(ROBOST_MPC_WITH_VIEWER "Build the GLFW live viewer" ON)
+# Vector instructions (AVX / FMA) for Eigen: the MPC cost matrix, WBIC and the estimators
+# are dense linear algebra. Builds for the CPU it is compiled on (build on the Jetson
+# for the Jetson).
+option(ROBOST_MPC_NATIVE "Compile with -march=native" ON)
+if(ROBOST_MPC_NATIVE)
+  add_compile_options(-march=native)
+endif()
 include(FetchContent)
 
 # --- Eigen3 (header only, apt: libeigen3-dev) --------------------------------
@@ -94,9 +101,27 @@ if(ROBOST_MPC_WITH_VIEWER)
     endif()
   endif()
   if(GLFW_TARGET)
-    target_link_libraries(rs06_mpc PRIVATE ${GLFW_TARGET})
+    # Dear ImGui (control panel), GLFW + legacy OpenGL backends like MuJoCo's renderer.
+    find_package(OpenGL REQUIRED)
+    FetchContent_Declare(imgui
+      GIT_REPOSITORY https://github.com/ocornut/imgui.git
+      GIT_TAG v1.91.9
+      GIT_SHALLOW TRUE)
+    FetchContent_MakeAvailable(imgui)
+    add_library(imgui STATIC
+      ${imgui_SOURCE_DIR}/imgui.cpp
+      ${imgui_SOURCE_DIR}/imgui_draw.cpp
+      ${imgui_SOURCE_DIR}/imgui_tables.cpp
+      ${imgui_SOURCE_DIR}/imgui_widgets.cpp
+      ${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp
+      ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl2.cpp)
+    target_include_directories(imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
+    target_link_libraries(imgui PUBLIC ${GLFW_TARGET} OpenGL::GL)
+
+    target_sources(rs06_mpc PRIVATE src/viewer.cpp)
+    target_link_libraries(rs06_mpc PRIVATE ${GLFW_TARGET} imgui)
     target_compile_definitions(rs06_mpc PRIVATE ROBOST_MPC_WITH_VIEWER)
-    message(STATUS "Viewer: enabled")
+    message(STATUS "Viewer: enabled (ImGui control panel)")
   else()
     message(WARNING "GLFW not found: building headless only")
   endif()

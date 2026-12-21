@@ -53,6 +53,12 @@ class MujocoRobot {
   // Jacobian and the joint angles there. Returns false if the foot is out of reach.
   bool LegAt(int leg, const Vec3& foot_world, Mat3* J, Vec3* q) const;
 
+  // Whole-robot inertia about its CoM in the base frame, with the legs in the "stand"
+  // keyframe pose (the current pose if the model has none): sum over the base subtree of
+  // R_b I_b R_b^T + m_b (|r|^2 1 - r r^T). The model (URDF) is all it reads, so the real
+  // robot computes the same matrix from the same model.
+  Mat3 StandInertia() const;
+
   // Clips to the actuator ctrlrange and writes d->ctrl. Superseded in the
   // simulation by ActuatorModel::Apply, which adds the motor T-N envelope.
   void ApplyTorques(const Vec12& tau);

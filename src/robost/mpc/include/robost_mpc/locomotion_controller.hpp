@@ -74,8 +74,8 @@ struct ControllerConfig {
   double reach_speed = 1.0;     // [m/s] downward foot speed while reaching for the ground
   // Swing leg (Di Carlo et al. eq. 1-3), body frame. Kp_i = omega_i^2 Lambda_ii keeps each
   // axis at a constant natural frequency; these omegas give Kp = 1500 N/m in the standing
-  // pose (Lambda = 0.33 / 0.46 / 2.73 kg).
-  Vec3 swing_omega = Vec3(67.4, 57.1, 23.4);  // [rad/s]
+  // pose (URDF v15, Lambda = 0.343 / 0.464 / 2.631 kg).
+  Vec3 swing_omega = Vec3(66.1, 56.9, 23.9);  // [rad/s]
   Vec3 swing_kd = Vec3(40, 40, 40);     // [N s/m]
   bool swing_feedforward = true;        // eq. (2): J^T Lambda (a_ref - J_dot qdot)
   Vec3 swing_kp = Vec3(1500, 1500, 1500);  // [N/m] world-frame foot hold while reaching
@@ -83,10 +83,10 @@ struct ControllerConfig {
   // references into joint torques with the full multi-body dynamics.
   bool use_wbic = false;
   WbicParams wbic;
-  // Motor-side PD (MIT frames). Swing legs: the swing law's stiffness and damping mapped to
-  // the joints (diagonal of Jb^T Kp Jb, Jb^T Kd Jb, within the MIT gain range) run in the
-  // motors; the host sends the rest as tau_ff. WBIC's joint PD always runs in the motors.
-  bool motor_pd = false;
+  // Every motor frame carries torque feedforward and PD (MIT frames). Swing legs: the swing
+  // law's stiffness and damping mapped to the joints (diagonal of Jb^T Kp Jb, Jb^T Kd Jb,
+  // within the MIT gain range) run in the motors; the host sends the rest as tau_ff.
+  // WBIC: its joint PD (WbicParams::joint_kp / joint_kd) runs in the motors.
   // [s] the motor targets lead the reference by this much: a frame acts from about one
   // delay after it is computed until the next one (delay + half the hold time).
   double motor_lead = 0.0;
@@ -103,6 +103,23 @@ class LocomotionController {
   // Takes effect at the next MPC tick so gait segments stay aligned with MPC.
   void SetGait(const Gait& gait, long tick);
   void SetCommand(const Command& cmd) { target_cmd_ = cmd; }
+  // The command after the acceleration ramp (what the controller tracks now).
+  const Command& command() const { return cmd_; }
+
+  // Live settings (interactive viewer). Each applies from the next Update.
+  void SetUseWbic(bool on) { cfg_.use_wbic = on; }
+  void SetMotorLead(double seconds) { cfg_.motor_lead = seconds; }
+  void SetWbicParams(const WbicParams& p) {
+    cfg_.wbic = p;
+    wbic_ = Wbic(p);
+  }
+  void SetMu(double mu) {
+    cfg_.mpc.mu = mu;
+    mpc_.set_mu(mu);
+    cfg_.wbic.mu = mu;
+    wbic_ = Wbic(cfg_.wbic);
+  }
+  const ControllerConfig& config() const { return cfg_; }
 
   // Call once per control tick; runs the MPC when tick % ticks_per_solve == 0.
   // Returns the motors' MIT frames (torque only unless motor-side PD is in use).

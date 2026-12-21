@@ -38,6 +38,33 @@ MujocoRobot::MujocoRobot(const mjModel* m, mjData* d) : m_(m), d_(d) {
   }
 }
 
+Mat3 MujocoRobot::StandInertia() const {
+  mjData* d = mj_makeData(m_);
+  const int key = mj_name2id(m_, mjOBJ_KEY, "stand");
+  if (key >= 0) {
+    mj_resetDataKeyframe(m_, d, key);
+  } else {
+    mju_copy(d->qpos, d_->qpos, m_->nq);
+  }
+  mj_kinematics(m_, d);
+  mj_comPos(m_, d);
+  const Vec3 com = Eigen::Map<const Vec3>(d->subtree_com + 3 * base_body_);
+  Mat3 I = Mat3::Zero();
+  for (int b = 0; b < m_->nbody; ++b) {
+    if (m_->body_rootid[b] != m_->body_rootid[base_body_]) continue;
+    const double mass = m_->body_mass[b];
+    const Eigen::Map<const Eigen::Matrix<double, 3, 3, Eigen::RowMajor>> Rb(d->ximat + 9 * b);
+    const Vec3 r = Eigen::Map<const Vec3>(d->xipos + 3 * b) - com;
+    const Vec3 diag = Eigen::Map<const Vec3>(m_->body_inertia + 3 * b);
+    I += Rb * diag.asDiagonal() * Rb.transpose() +
+         mass * (r.squaredNorm() * Mat3::Identity() - r * r.transpose());
+  }
+  const Eigen::Map<const Eigen::Matrix<double, 3, 3, Eigen::RowMajor>> R(d->xmat + 9 * base_body_);
+  const Mat3 I_body = R.transpose() * I * R;
+  mj_deleteData(d);
+  return 0.5 * (I_body + I_body.transpose());
+}
+
 MujocoRobot::~MujocoRobot() {
   if (scratch_) mj_deleteData(scratch_);
 }

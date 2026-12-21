@@ -13,20 +13,30 @@ using Eigen::MatrixXd;
 using Eigen::VectorXd;
 using SpMat = Eigen::SparseMatrix<OSQPFloat, Eigen::ColMajor, OSQPInt>;
 
-// SVD pseudo-inverse; singular values below `tol` times the largest are dropped.
+// Pseudo-inverse of a symmetric positive semi-definite matrix; eigenvalues below `tol`
+// times the largest are dropped.
+MatrixXd PinvSym(const MatrixXd& S, double tol) {
+  Eigen::SelfAdjointEigenSolver<MatrixXd> es(S);
+  const VectorXd& ev = es.eigenvalues();  // ascending
+  const double cut = ev.size() > 0 ? tol * std::max(ev(ev.size() - 1), 0.0) : 0.0;
+  VectorXd inv = VectorXd::Zero(ev.size());
+  for (int i = 0; i < ev.size(); ++i)
+    if (ev(i) > cut) inv(i) = 1.0 / ev(i);
+  return es.eigenvectors() * inv.asDiagonal() * es.eigenvectors().transpose();
+}
+
+// Pseudo-inverse with singular values below `tol` times the largest dropped, through the
+// smaller Gram matrix (its eigenvalues are the squared singular values): M^+ = M^T (M M^T)^+.
+// A 3 x 3 eigenproblem for a 3 x 18 task Jacobian instead of an SVD over 18 columns.
 MatrixXd Pinv(const MatrixXd& M, double tol = 1e-6) {
-  Eigen::JacobiSVD<MatrixXd> svd(M, Eigen::ComputeThinU | Eigen::ComputeThinV);
-  const VectorXd& sv = svd.singularValues();
-  const double cut = sv.size() > 0 ? tol * sv(0) : 0.0;
-  VectorXd inv = VectorXd::Zero(sv.size());
-  for (int i = 0; i < sv.size(); ++i)
-    if (sv(i) > cut) inv(i) = 1.0 / sv(i);
-  return svd.matrixV() * inv.asDiagonal() * svd.matrixU().transpose();
+  if (M.rows() <= M.cols()) return M.transpose() * PinvSym(M * M.transpose(), tol * tol);
+  return PinvSym(M.transpose() * M, tol * tol) * M.transpose();
 }
 
 // Dynamically consistent pseudo-inverse, eq. (23): A^-1 J^T (J A^-1 J^T)^+.
 MatrixXd DynPinv(const MatrixXd& J, const MatrixXd& A_inv) {
-  return A_inv * J.transpose() * Pinv(J * A_inv * J.transpose());
+  const MatrixXd AJt = A_inv * J.transpose();
+  return AJt * PinvSym(J * AJt, 1e-6);
 }
 
 OSQPCscMatrix ToOsqp(SpMat& m) {
@@ -38,6 +48,21 @@ OSQPCscMatrix ToOsqp(SpMat& m) {
 }
 
 }  // namespace
+
+struct Wbic::Workspace {
+  struct Qp {
+    OSQPSolver* solver = nullptr;
+    SpMat P, A;
+    OSQPInt A_nnz = -1;
+    void Reset() {
+      if (solver) osqp_cleanup(solver);
+      solver = nullptr;
+      A_nnz = -1;
+    }
+    ~Qp() { Reset(); }
+  };
+  std::array<Qp, kNumLegs + 1> qp;  // by number of feet on the ground
+};
 
 WbicOutput Wbic::Compute(const RobotState& s, const std::array<bool, kNumLegs>& contact,
                          const Vec12& f_mpc, const std::vector<WbicTask>& tasks) const {
@@ -103,7 +128,7 @@ WbicOutput Wbic::Compute(const RobotState& s, const std::array<bool, kNumLegs>& 
     trip.clear();
     VectorXd lo(n_con), hi(n_con);
     const MatrixXd Jc_f_T = Jc.leftCols(6).transpose();  // 6 x nc
-    for (int r = 0; r < 6; ++r) {
+    for (int r = 0; r < 6; ++r) {  // every entry, zeros too: a fixed sparsity pattern
       for (int c = 0; c < 6; ++c) trip.emplace_back(r, c, s.A(r, c));
       for (int c = 0; c < nc; ++c) trip.emplace_back(r, 6 + c, -Jc_f_T(r, c));
     }
@@ -128,28 +153,46 @@ WbicOutput Wbic::Compute(const RobotState& s, const std::array<bool, kNumLegs>& 
     SpMat Acon(n_con, n_var);
     Acon.setFromTriplets(trip.begin(), trip.end());
 
-    OSQPCscMatrix P_csc = ToOsqp(P), A_csc = ToOsqp(Acon);
-    OSQPSettings settings;
-    osqp_set_default_settings(&settings);
-    settings.verbose = 0;
-    settings.eps_abs = 1e-6;
-    settings.eps_rel = 1e-6;
-    settings.max_iter = 4000;
-    settings.polishing = 1;
-    OSQPSolver* solver = nullptr;
+    Acon.makeCompressed();
     out.qp_ok = false;
-    if (osqp_setup(&solver, &P_csc, q.data(), &A_csc, lo.data(), hi.data(), n_con, n_var,
-                   &settings) == 0) {
-      osqp_solve(solver);
-      const auto st = solver->info->status_val;
+    if (!ws_) ws_ = std::make_shared<Workspace>();
+    Workspace::Qp& w = ws_->qp[nc / 3];
+    bool ready = w.solver != nullptr && w.A_nnz == Acon.nonZeros();
+    if (ready)
+      ready = osqp_update_data_mat(w.solver, OSQP_NULL, OSQP_NULL, 0, Acon.valuePtr(), OSQP_NULL,
+                                   Acon.nonZeros()) == 0 &&
+              osqp_update_data_vec(w.solver, OSQP_NULL, lo.data(), hi.data()) == 0;
+    if (!ready) {
+      w.Reset();
+      w.P = P;
+      w.A = Acon;
+      OSQPCscMatrix P_csc = ToOsqp(w.P), A_csc = ToOsqp(w.A);
+      OSQPSettings settings;
+      osqp_set_default_settings(&settings);
+      settings.verbose = 0;
+      settings.eps_abs = 1e-6;
+      settings.eps_rel = 1e-6;
+      settings.max_iter = 4000;
+      settings.polishing = 1;
+      settings.warm_starting = 1;
+      if (osqp_setup(&w.solver, &P_csc, q.data(), &A_csc, lo.data(), hi.data(), n_con, n_var,
+                     &settings) == 0)
+        w.A_nnz = Acon.nonZeros();
+      else
+        w.Reset();
+    }
+    if (w.solver) {
+      osqp_solve(w.solver);
+      const auto st = w.solver->info->status_val;
       out.qp_ok = st == OSQP_SOLVED || st == OSQP_SOLVED_INACCURATE;
       if (out.qp_ok) {
-        const Eigen::Map<const VectorXd> z(solver->solution->x, n_var);
+        const Eigen::Map<const VectorXd> z(w.solver->solution->x, n_var);
         df = z.head(6);
         dfr = z.tail(nc);
+      } else {
+        w.Reset();
       }
     }
-    osqp_cleanup(solver);
   }
 
   // Eq. (26): tau = A qdd + b - Jc^T f, with the relaxed base acceleration and forces.

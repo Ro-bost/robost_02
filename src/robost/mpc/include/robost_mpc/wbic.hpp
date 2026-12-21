@@ -14,6 +14,7 @@
 #pragma once
 
 #include <array>
+#include <memory>
 #include <vector>
 
 #include <Eigen/Dense>
@@ -35,8 +36,8 @@ struct WbicParams {
   double mu = 0.6;  // friction cone, inner pyramid as in the MPC: |fx|, |fy| <= mu / sqrt(2) f_z
   // Joint PD on the joint commands, per joint type (hip, thigh, calf) [N m/rad], [N m s/rad].
   // Mini-Cheetah used 3 / 0.3 (hip kd 1) on a 40 kHz joint loop; here the motors run it.
-  Vec3 joint_kp = Vec3::Zero();
-  Vec3 joint_kd = Vec3::Zero();
+  Vec3 joint_kp = Vec3(3.0, 3.0, 3.0);
+  Vec3 joint_kd = Vec3(1.0, 0.3, 0.3);
 };
 
 // A 3-D task x(q): Jacobian over the generalized velocity, and its references.
@@ -70,6 +71,10 @@ class Wbic {
 
  private:
   WbicParams params_;
+  // One OSQP solver per number of feet on the ground (fixed sparsity each), kept between
+  // ticks: the data is updated in place and the previous solution warm-starts the next.
+  struct Workspace;
+  mutable std::shared_ptr<Workspace> ws_;
 };
 
 }  // namespace robost_mpc
