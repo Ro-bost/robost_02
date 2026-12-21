@@ -34,6 +34,40 @@ void LocomotionController::SetGait(const Gait& gait, long tick) {
   gait_start_tick_ = ((tick + n - 1) / n) * n - phase0 * n;
 }
 
+void LocomotionController::SetWalkGait(const Gait& gait, long tick) {
+  walk_gait_ = gait;
+  has_walk_gait_ = std::strcmp(gait.name, "stand") != 0;
+  stand_pending_ = false;
+  idle_count_ = 0;
+  if (!has_walk_gait_) {
+    SetGait(Gait::Stand(), tick);
+  } else if (!cfg_.auto_stand || !standing()) {
+    SetGait(gait, tick);  // switch gaits while walking; the next command starts it otherwise
+  }
+}
+
+bool LocomotionController::standing() const { return std::strcmp(gait_.name, "stand") == 0; }
+
+void LocomotionController::AutoStand(long tick, const RobotState& s) {
+  auto zero = [](const Command& c, double v, double w) {
+    return std::abs(c.vx) <= v && std::abs(c.vy) <= v && std::abs(c.yaw_rate) <= w;
+  };
+  const bool target_idle = zero(target_cmd_, 1e-6, 1e-6);
+  const double speed = s.vel_world.head<2>().norm();
+  if (standing()) {
+    if (!target_idle || speed > cfg_.recover_v) SetGait(walk_gait_, tick);
+    idle_count_ = 0;
+    return;
+  }
+  if (!target_idle) {
+    idle_count_ = 0;
+    stand_pending_ = false;
+    return;
+  }
+  idle_count_ = zero(cmd_, cfg_.idle_v, cfg_.idle_w) && speed < cfg_.settle_v ? idle_count_ + 1 : 0;
+  if (idle_count_ >= cfg_.idle_ticks) stand_pending_ = true;
+}
+
 void LocomotionController::GainCap(const Vec3& q_leg, Vec3* kp_max, Vec3* kd_max) const {
   const double r = cfg_.knee_ratio ? cfg_.knee_ratio(q_leg(2)) : 1.0;
   const Vec3 r2(1.0, 1.0, r * r);
@@ -42,8 +76,24 @@ void LocomotionController::GainCap(const Vec3& q_leg, Vec3* kp_max, Vec3* kd_max
 }
 
 JointCommand LocomotionController::Update(long tick, const RobotState& s) {
-  const long rel = std::max(0L, tick - gait_start_tick_);
-  const double segment_pos = std::fmod(static_cast<double>(rel) / cfg_.ticks_per_mpc, gait_.segments);
+  if (cfg_.auto_stand && has_walk_gait_) AutoStand(tick, s);
+  long rel = std::max(0L, tick - gait_start_tick_);
+  double segment_pos = std::fmod(static_cast<double>(rel) / cfg_.ticks_per_mpc, gait_.segments);
+  if (stand_pending_) {
+    // Stand at a liftoff that no swing is still in progress at: all four feet are down.
+    bool lift = false, swinging = false;
+    for (int leg = 0; leg < kNumLegs; ++leg) {
+      if (gait_.Stance(leg, segment_pos) || early_[leg]) continue;
+      if (was_stance_[leg]) lift = true;
+      else swinging = true;
+    }
+    if (lift && !swinging) {
+      SetGait(Gait::Stand(), tick);
+      stand_pending_ = false;
+      rel = std::max(0L, tick - gait_start_tick_);
+      segment_pos = std::fmod(static_cast<double>(rel) / cfg_.ticks_per_mpc, gait_.segments);
+    }
+  }
 
   const bool check = ContactCheck();
   std::array<bool, kNumLegs> stance;

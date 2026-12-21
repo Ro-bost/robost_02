@@ -20,10 +20,13 @@
 #include <mujoco/mujoco.h>
 
 #include "robost_mpc/actuator_model.hpp"
+#include "robost_mpc/command_script.hpp"
 #include "robost_mpc/contact_estimator.hpp"
 #include "robost_mpc/locomotion_controller.hpp"
 #include "robost_mpc/mujoco_robot.hpp"
+#include "robost_mpc/posture.hpp"
 #include "robost_mpc/state_estimator.hpp"
+#include "robost_mpc/teleop.hpp"
 
 namespace robost_mpc {
 
@@ -31,11 +34,17 @@ struct Options {
   std::string model = "runs/mpc/scene_flat.mjb";
   std::string gait = "trot";
   Command cmd{0.2, 0.0, 0.0};
+  // CSV of piecewise-constant commands (t, vx, vy, yaw_rate; t from the gait start) instead of
+  // the fixed `cmd`. Headless runs then print per-segment command tracking.
+  std::string cmd_script;
+  std::string metrics_csv;           // per-segment tracking table as CSV
   double duration = 0.0;
   bool headless = false;
   double speed = 1.0;
   double torque_scale = 1.0;  // scales the whole motor envelope (1 = the real RS02 / RS06)
-  bool motor_caps = false;    // allow the RS06 thigh its 36 N m peak instead of the 23 N m cap
+  std::string hip_motor = "rs02";  // what-if: "rs06" (torque / T-N / rotor only)
+  bool motor_caps = true;     // motor peaks (hip 17, thigh 36) + 30 N m knee structural cap;
+                              // false (--urdf-caps): the URDF effort caps 17 / 23 / 30 N m
   std::string knee_csv = "assets/robost_hw/knee_linkage.csv";
   bool contact_check = true;         // flat: stance force only while the foot touches the ground
   bool swing_ff = true;              // swing-leg feedforward (Di Carlo et al. eq. 2)
@@ -57,6 +66,14 @@ struct Options {
   bool true_state = false;           // simulator body position / velocity instead of the estimator
   double noise_scale = 1.0;          // sensor noise multiplier for the estimator
   double standup = 0.0;               // [s] > 0: start crouched and rise by joint PD in this time
+  bool auto_stand = true;             // no command: stand on four feet (not step in place)
+  // Gamepad teleoperation (viewer; headless with --pad-script): modes, posture moves,
+  // walking gait from the pad (teleop.hpp). start_lying: begin lying with the motors damped.
+  bool teleop = false;
+  bool start_lying = false;
+  std::string pad_script;             // headless pad input (t,lx,ly,rx,ry,a,b,y,lb,rb)
+  // Scheduled pushes on the base: {t [s], fx, fy [N] (heading frame), duration [s]}.
+  std::vector<std::array<double, 4>> pushes;
   double crouch_deg = 135.0;          // knee angle phi of the crouched start (<= 140 soft limit)
   // Real controller timing: run the controller every 1000 / control_hz physics ticks and
   // hold its MIT frames in between (zero-order hold), applied delay_ms after they are
@@ -177,7 +194,7 @@ class Simulation {
       }
     actuators_ = std::make_unique<ActuatorModel>(
         m_, dof, act, opt.knee_csv, opt.motor_caps ? JointCaps::kMotor : JointCaps::kUrdf,
-        opt.torque_scale);
+        opt.torque_scale, opt.hip_motor == "rs06");
 
     // Both estimators always run (so either can be switched on live); the flags choose what
     // the controller gets.
@@ -200,6 +217,7 @@ class Simulation {
     // Body inertia from the model in the standing pose (legs included), about the CoM.
     cfg.mpc.inertia_body = robot_->StandInertia();
     cfg.contact_check = opt.contact_check;
+    cfg.auto_stand = opt.auto_stand;
     cfg.swing_feedforward = opt.swing_ff;
     cfg.use_wbic = opt.wbic;
     // A frame computed at tick k acts on ticks k + delay .. k + delay + ctrl_every_ - 1.
@@ -235,79 +253,117 @@ class Simulation {
       StateEstimatorParams sp;
       for (int leg = 0; leg < kNumLegs; ++leg) sp.ground_z += stand.foot_world[leg].z() / kNumLegs;
       state_est_ = std::make_unique<StateEstimator>(sp, m_->opt.timestep);
+      sp_ = sp;
     }
     controller_->SetCommand({0, 0, 0});
+    script_ = opt.cmd_script.empty() ? CommandScript::Constant(opt.cmd)
+                                     : CommandScript::Load(opt.cmd_script);
+    if (!opt.cmd_script.empty()) opt_.cmd = script_.segments().front().cmd;
+    // Settle test averages over one gait cycle.
+    tracker_ = CommandTracker(ResolveGait(opt.gait).segments * cfg.ticks_per_mpc * m_->opt.timestep);
     if (const char* path = std::getenv("MPC_LOG")) log_ = std::make_unique<CsvLog>(m_, path);
     const char* legs[kNumLegs] = {"FR", "FL", "RR", "RL"};
     for (int leg = 0; leg < kNumLegs; ++leg)
       foot_body_[leg] = mj_name2id(m_, mjOBJ_BODY, (std::string(legs[leg]) + "_foot").c_str());
     // The controller is set up from the standing pose above; a stand-up run then moves the
-    // robot to the crouch and hands over to the controller once it stands.
-    if (opt.standup > 0.0) Crouch();
+    // robot to the crouch (or lying pose) and hands over to the controller once it stands.
+    ComputePoses();
+    posture_ = std::make_unique<PostureController>(mass_);
+    if (opt.teleop || !opt.pad_script.empty()) {
+      std::vector<std::string> gaits = {"trot", "walk"};
+      if (opt.gait == "walk") std::swap(gaits[0], gaits[1]);
+      teleop_ = std::make_unique<Teleop>(opt.hip_motor, gaits, !opt.start_lying);
+      opt_.gait = teleop_->gait();
+      if (!opt.pad_script.empty()) pad_script_ = PadScript::Load(opt.pad_script);
+      if (opt.start_lying) {
+        PlaceLying();
+        phase_ = Phase::kDamp;
+      } else {
+        controller_->SetWalkGait(ResolveGait(opt_.gait), 0);
+      }
+      opt_.cmd = Command{};
+      controller_->SetCommand(opt_.cmd);
+    } else if (opt.standup > 0.0) {
+      Crouch();
+      posture_->Start(poses_.crouch, RiseSteps(poses_, opt.standup));
+    }
     last_ = last_sensed_ = robot_->Read();
   }
   ~Simulation() { mj_deleteData(d_); }
   double f_max() const { return f_max_; }
 
-  // --standup start: every knee at crouch_deg, each thigh turned so its foot keeps the
-  // standing x under the body, base lowered until the feet are back on the ground.
-  void Crouch() {
-    int root = -1;
-    for (int j = 0; j < m_->njnt && root < 0; ++j)
-      if (m_->jnt_type[j] == mjJNT_FREE) root = m_->jnt_qposadr[j];
+  // Key poses from the "stand" keyframe the model starts in: stand, crouch (every knee at
+  // crouch_deg, each thigh turned so its foot keeps the standing x under the body) and lie
+  // (knees near the fold limit, thighs turned back so the feet tuck behind the hips and the
+  // belly comes down). The robot is left in the standing pose.
+  void ComputePoses() {
     auto adr = [this](int leg, int j) { return m_->jnt_qposadr[m_->dof_jntid[robot_->dof(leg, j)]]; };
     auto foot = [this](int leg) {
       mj_kinematics(m_, d_);
       return Vec3(Eigen::Map<const Vec3>(d_->site_xpos + 3 * robot_->site(leg)));
     };
+    std::vector<mjtNum> qpos0(d_->qpos, d_->qpos + m_->nq);
     std::array<Vec3, kNumLegs> stand_foot;
     for (int leg = 0; leg < kNumLegs; ++leg) {
       stand_foot[leg] = foot(leg);
-      for (int j = 0; j < 3; ++j) q_stand_(3 * leg + j) = d_->qpos[adr(leg, j)];
+      for (int j = 0; j < 3; ++j) poses_.stand(3 * leg + j) = d_->qpos[adr(leg, j)];
     }
     const double knee = -opt_.crouch_deg * M_PI / 180.0;
-    double lowest = 1e9;
     for (int leg = 0; leg < kNumLegs; ++leg) {
+      const int th = 3 * leg + 1;
       d_->qpos[adr(leg, 2)] = knee;
-      double best = 1e9, best_q = q_stand_(3 * leg + 1);
-      for (double q = q_stand_(3 * leg + 1); q < q_stand_(3 * leg + 1) + 2.0; q += 0.002) {
+      double best = 1e9, best_q = poses_.stand(th);
+      for (double q = poses_.stand(th); q < poses_.stand(th) + 2.0; q += 0.002) {
         d_->qpos[adr(leg, 1)] = q;
         const double err = std::abs(foot(leg).x() - stand_foot[leg].x());
         if (err < best) best = err, best_q = q;
       }
-      d_->qpos[adr(leg, 1)] = best_q;
-      for (int j = 0; j < 3; ++j) q_crouch_(3 * leg + j) = d_->qpos[adr(leg, j)];
+      poses_.crouch.segment<3>(3 * leg) = Vec3(poses_.stand(3 * leg), best_q, knee);
+      poses_.lie.segment<3>(3 * leg) =
+          Vec3(poses_.stand(3 * leg), kLieThighDeg * M_PI / 180.0, -kLieKneeDeg * M_PI / 180.0);
     }
-    for (int leg = 0; leg < kNumLegs; ++leg)
-      lowest = std::min(lowest, foot(leg).z() - stand_foot[leg].z());
-    d_->qpos[root + 2] -= lowest;
-    mju_zero(d_->qvel, m_->nv);
+    std::copy(qpos0.begin(), qpos0.end(), d_->qpos);
     mj_forward(m_, d_);
-    offset_ = std::lround((opt_.standup + kSettle) / m_->opt.timestep);
-    std::printf("stand-up: crouch knee %.0f deg, base z %.3f m -> stand in %.1f s, MPC from %.1f s\n",
-                opt_.crouch_deg, d_->qpos[root + 2], opt_.standup, offset_ * m_->opt.timestep);
   }
 
-  // Joint PD along a smoothstep from the crouch to the standing pose, with each leg
-  // carrying a quarter of the weight as feedforward (stance convention: -J^T f + bias).
-  // The PD runs in the motors (MIT frames).
-  JointCommand StandUpCommand(const RobotState& s) const {
-    const double x = std::min(tick_ * m_->opt.timestep / opt_.standup, 1.0);
-    const double blend = x * x * (3.0 - 2.0 * x), rate = 6.0 * x * (1.0 - x) / opt_.standup;
-    const Vec3 weight(0.0, 0.0, mass_ * 9.81 / kNumLegs);
-    JointCommand c;
-    c.kp.setConstant(kStandUpKp);
-    c.kd.setConstant(kStandUpKd);
-    for (int leg = 0; leg < kNumLegs; ++leg) {
-      c.tau_ff.segment<3>(3 * leg) = -s.J_leg[leg].transpose() * weight + s.leg_bias[leg];
-      for (int j = 0; j < 3; ++j) {
-        const int i = 3 * leg + j;
-        const double span = q_stand_(i) - q_crouch_(i);
-        c.q_des(i) = q_crouch_(i) + blend * span;
-        c.qd_des(i) = rate * span;
-      }
+  // Put the robot in `q` (controller order) at rest, its lowest point just on the ground.
+  void Place(const Vec12& q) {
+    int root = -1;
+    for (int j = 0; j < m_->njnt && root < 0; ++j)
+      if (m_->jnt_type[j] == mjJNT_FREE) root = m_->jnt_qposadr[j];
+    for (int leg = 0; leg < kNumLegs; ++leg)
+      for (int j = 0; j < 3; ++j)
+        d_->qpos[m_->jnt_qposadr[m_->dof_jntid[robot_->dof(leg, j)]]] = q(3 * leg + j);
+    mj_kinematics(m_, d_);
+    const int terrain = mj_name2id(m_, mjOBJ_BODY, "terrain");
+    double lowest = 1e9;
+    for (int g = 0; g < m_->ngeom; ++g) {
+      const int b = m_->geom_bodyid[g];
+      if (b == 0 || b == terrain || !(m_->geom_contype[g] || m_->geom_conaffinity[g])) continue;
+      const Eigen::Map<const Eigen::Matrix<mjtNum, 3, 3, Eigen::RowMajor>> R(d_->geom_xmat + 9 * g);
+      const Vec3 c = Eigen::Map<const Vec3>(d_->geom_xpos + 3 * g) +
+                     R * Eigen::Map<const Vec3>(m_->geom_aabb + 6 * g);
+      const Vec3 half = R.cwiseAbs() * Eigen::Map<const Vec3>(m_->geom_aabb + 6 * g + 3);
+      lowest = std::min(lowest, c.z() - half.z());
     }
-    return c;
+    d_->qpos[root + 2] -= lowest - 0.002;
+    mju_zero(d_->qvel, m_->nv);
+    mj_forward(m_, d_);
+  }
+
+  // --standup start: the crouch pose, rising by joint PD before the controller starts.
+  void Crouch() {
+    Place(poses_.crouch);
+    offset_ = std::lround((opt_.standup + kSettle) / m_->opt.timestep);
+    std::printf("stand-up: crouch knee %.0f deg, base z %.3f m -> stand in %.1f s, MPC from %.1f s\n",
+                opt_.crouch_deg, robot_->Read().pos.z(), opt_.standup, offset_ * m_->opt.timestep);
+  }
+
+  // Teleop start: lying, motors damped (as after power-on).
+  void PlaceLying() {
+    Place(poses_.lie);
+    std::printf("lying: knee %.0f deg, thigh %.0f deg, base z %.3f m (press A to stand up)\n",
+                kLieKneeDeg, kLieThighDeg, robot_->Read().pos.z());
   }
 
   // The state the controller gets: `s` with the body position / velocity replaced by the
@@ -379,9 +435,20 @@ class Simulation {
                   "calf %.1f N m -> MPC\n",
                   last_.pos.z(), -fold * 180.0 / M_PI, thigh, calf);
     }
-    const long ctrl_tick = tick_ - offset_;  // the controller's clock starts after a stand-up
-    if (ctrl_tick == kStandTicks) {
-      controller_->SetGait(ResolveGait(opt_.gait), ctrl_tick);
+    if (teleop_) TeleopStep();
+    // The controller's clock starts after a stand-up (teleop: at each entry into walking).
+    const long ctrl_tick = teleop_ ? tick_ - walk_tick0_ : tick_ - offset_;
+    const double t_gait = (ctrl_tick - kStandTicks) * m_->opt.timestep;
+    if (!teleop_ && !opt_.cmd_script.empty() && ctrl_tick >= kStandTicks) {
+      const int seg = script_.SegmentAt(t_gait);
+      if (seg != segment_) {
+        segment_ = seg;
+        opt_.cmd = script_.segments()[seg].cmd;
+        if (ctrl_tick > kStandTicks) controller_->SetCommand(opt_.cmd);
+      }
+    }
+    if (!teleop_ && ctrl_tick == kStandTicks) {
+      controller_->SetWalkGait(ResolveGait(opt_.gait), ctrl_tick);
       controller_->SetCommand(opt_.cmd);
       if (opt_.seed > 0) {  // a different small push per seed, for repeated trials
         std::mt19937 rng(opt_.seed);
@@ -407,21 +474,43 @@ class Simulation {
           s.foot_force[leg] = fz[leg];
         }
     }
-    const RobotState sc = Sensed(s);  // the controller's view; `s` stays the ground truth
+    // The controller's view; `s` stays the ground truth. Posture moves and the damped mode
+    // use only the IMU orientation and the encoders (the body state estimator starts anew
+    // when walking begins).
+    const RobotState sc = phase_ == Phase::kWalk ? Sensed(s) : s;
     last_sensed_ = sc;
     // --control-hz / --delay-ms: the controller runs at its own rate, its frames arrive
     // late; the motors run each frame's PD from the current joint state.
-    if (tick_ % ctrl_every_ == 0)
-      held_ = ctrl_tick < 0 ? StandUpCommand(sc) : controller_->Update(ctrl_tick, sc);
+    if (tick_ % ctrl_every_ == 0) {
+      const double dt_ctrl = ctrl_every_ * m_->opt.timestep;
+      if (phase_ == Phase::kDamp) held_ = posture_->Damp();
+      else if (phase_ == Phase::kPosture || ctrl_tick < 0) held_ = posture_->Update(dt_ctrl, sc);
+      else held_ = controller_->Update(ctrl_tick, sc);
+    }
     pending_.push_back(held_);
     const JointCommand frame = pending_.front();
     pending_.pop_front();
     Vec12 q_now, qd_now;
     JointState(&q_now, &qd_now);
     const Vec12 tau_cmd = frame.Torque(q_now, qd_now);
-    if (ctrl_tick > kStandTicks + 1000) Track(s);
-    TrackKneeFold(s);
+    if (!teleop_ && ctrl_tick > kStandTicks + 1000) Track(s);
+    if (phase_ == Phase::kWalk) TrackKneeFold(s);
     tau_applied_ = actuators_->Apply(d_, tau_cmd);
+    if (phase_ == Phase::kPosture) {
+      for (int i = 0; i < 12; ++i) {
+        const int part = i % 3;
+        const double r = part == 2 ? std::abs(actuators_->KneeRatio(q_now(i))) : 1.0;
+        posture_peak_[part] = std::max(posture_peak_[part], std::abs(tau_applied_(i)) / r);
+        if (part == 2) posture_fold_ = std::max(posture_fold_, -q_now(i) * 180.0 / M_PI);
+      }
+    }
+    if (!teleop_ && opt_.headless && ctrl_tick >= kStandTicks)
+      SampleCommandTracking(s, t_gait, q_now);
+    for (const auto& p : opt_.pushes)
+      if (tick_ == std::lround(p[0] / m_->opt.timestep)) {
+        Push(RotZ(s.rpy.z()) * Vec3(p[1], p[2], 0.0), p[3]);
+        std::printf("t=%6.2fs push %.0f N forward, %.0f N left for %.2f s\n", d_->time, p[1], p[2], p[3]);
+      }
     // A push (viewer): an external force on the base for a short time.
     double* xfrc = d_->xfrc_applied + 6 * robot_->base_body();
     for (int i = 0; i < 3; ++i) xfrc[i] = push_ticks_ > 0 ? push_force_(i) : 0.0;
@@ -432,7 +521,69 @@ class Simulation {
     if (opt_.force_stats) AccumulateForces(s);
     ++tick_;
     last_ = s;
-    return s.com.z() > 0.10 && std::abs(s.rpy.x()) < 0.8 && std::abs(s.rpy.y()) < 0.9;
+    const bool upright = std::abs(s.rpy.x()) < 0.8 && std::abs(s.rpy.y()) < 0.9;
+    if (phase_ != Phase::kWalk) return upright;  // lying or moving between postures
+    return s.com.z() > 0.10 && upright;
+  }
+
+  // Teleop, once per physics tick: pad input -> mode events -> posture moves / walking.
+  void TeleopStep() {
+    if (!pad_script_.empty()) pad_ = pad_script_.At(d_->time);
+    const bool still = phase_ == Phase::kWalk && controller_->standing() &&
+                       opt_.cmd.vx == 0.0 && opt_.cmd.vy == 0.0 && opt_.cmd.yaw_rate == 0.0;
+    tel_ = teleop_->Update(pad_, still);
+    Vec12 q, qd;
+    JointState(&q, &qd);
+    auto start_posture = [&](std::vector<PostureStep> steps) {
+      posture_->Start(q, std::move(steps));
+      phase_ = Phase::kPosture;
+      posture_peak_ = Vec3::Zero();
+      posture_fold_ = 0.0;
+    };
+    switch (tel_.event) {
+      case Teleop::Event::kStandUp: start_posture(StandUpSteps(poses_)); break;
+      case Teleop::Event::kSitDown: start_posture(LieDownSteps(poses_)); break;
+      case Teleop::Event::kEStop: phase_ = Phase::kDamp; break;
+      case Teleop::Event::kGait:
+        opt_.gait = tel_.gait;
+        if (phase_ == Phase::kWalk)
+          controller_->SetWalkGait(ResolveGait(opt_.gait), tick_ - walk_tick0_);
+        break;
+      case Teleop::Event::kNone: break;
+    }
+    if (tel_.event != Teleop::Event::kNone)
+      std::printf("t=%6.2fs teleop: %s, gait %s\n", d_->time, Teleop::ModeName(tel_.mode),
+                  tel_.gait.c_str());
+    if (phase_ == Phase::kPosture && posture_->done()) {
+      teleop_->PostureDone();
+      std::printf("t=%6.2fs posture done: base z %.3f m, max knee fold %.1f deg, motor peak "
+                  "hip %.1f / thigh %.1f / calf %.1f N m -> %s\n",
+                  d_->time, last_.pos.z(), posture_fold_, posture_peak_(0), posture_peak_(1),
+                  posture_peak_(2), Teleop::ModeName(teleop_->mode()));
+      if (teleop_->mode() == Teleop::Mode::kWalk) EnterWalk();
+      else phase_ = Phase::kDamp;
+    }
+    if (phase_ == Phase::kWalk) {
+      opt_.cmd = tel_.cmd;
+      controller_->SetCommand(opt_.cmd);
+    }
+  }
+
+  // Walking starts from the pose the robot stands in now: a new controller (nominal feet,
+  // height, heading, position from here; live settings kept) and a new body estimator.
+  void EnterWalk() {
+    const RobotState s = robot_->Read();
+    const ControllerConfig cfg = controller_->config();
+    controller_ = std::make_unique<LocomotionController>(cfg, s);
+    StateEstimatorParams sp = sp_;
+    sp.ground_z = 0.0;
+    for (int leg = 0; leg < kNumLegs; ++leg) sp.ground_z += s.foot_world[leg].z() / kNumLegs;
+    state_est_ = std::make_unique<StateEstimator>(sp, m_->opt.timestep);
+    walk_tick0_ = tick_;
+    phase_ = Phase::kWalk;
+    opt_.cmd = Command{};
+    controller_->SetCommand(opt_.cmd);
+    controller_->SetWalkGait(ResolveGait(opt_.gait), 0);
   }
 
   // Knee fold past the soft limit: when, which leg, stance or swing, and how high the foot
@@ -550,7 +701,7 @@ class Simulation {
   }
 
   void PrintActuatorSummary() const {
-    static const char* kPart[3] = {"hip   (RS02)", "thigh (RS06)", "calf  (RS06)"};
+    static const char* kPart[3] = {"hip  ", "thigh", "calf "};
     std::printf("actuators (motor output side; peak / rated torque, peak speed vs T-N end, "
                 "share of ticks the envelope cut the command):\n");
     for (int part = 0; part < 3; ++part) {
@@ -565,9 +716,9 @@ class Simulation {
         ticks += st.ticks;
       }
       const MotorSpec& ms = actuators_->motor(part);
-      std::printf("  %s peak %5.1f/%4.1f N m (rms %4.1f)  speed %5.1f rad/s (%3.0f%% of %.1f)  "
+      std::printf("  %s (%s) peak %5.1f/%4.1f N m (rms %4.1f)  speed %5.1f rad/s (%3.0f%% of %.1f)  "
                   "cut %4.1f%%\n",
-                  kPart[part], peak, ms.peak_torque, std::sqrt(sq / std::max(1L, ticks)), speed,
+                  kPart[part], ms.name, peak, ms.peak_torque, std::sqrt(sq / std::max(1L, ticks)), speed,
                   100.0 * speed / ms.tn_curve.back().first, ms.tn_curve.back().first,
                   100.0 * limited / std::max(1L, ticks));
     }
@@ -596,9 +747,10 @@ class Simulation {
   void Print() const {
     const MpcSolution& sol = controller_->last_solution();
     const Vec12& f = controller_->forces();
-    if (offset_ > 0 && tick_ <= offset_) {  // stand-up: joint PD, the MPC has not run yet
-      std::printf("t=%6.2fs stand-up (joint PD) com=(%6.3f %6.3f %5.3f) rpy=(%6.3f %6.3f %6.3f)\n",
-                  d_->time, last_.com.x(), last_.com.y(), last_.com.z(), last_.rpy.x(),
+    if ((offset_ > 0 && tick_ <= offset_) || phase_ != Phase::kWalk) {  // joint PD / damped
+      std::printf("t=%6.2fs %s com=(%6.3f %6.3f %5.3f) rpy=(%6.3f %6.3f %6.3f)\n",
+                  d_->time, phase_ == Phase::kDamp ? "damped (joint kd)" : "posture (joint PD)",
+                  last_.com.x(), last_.com.y(), last_.com.z(), last_.rpy.x(),
                   last_.rpy.y(), last_.rpy.z());
       return;
     }
@@ -620,6 +772,53 @@ class Simulation {
     trk_.z_sq += s.com.z() * s.com.z();
     trk_.tau_peak = std::max(trk_.tau_peak, tau_applied_.cwiseAbs().maxCoeff());
   }
+  // One tick of command tracking (ground truth): yaw-frame velocity, attitude, torque use,
+  // contact-point slip of the loaded stance feet, loaded feet outside stance, knee fold.
+  void SampleCommandTracking(const RobotState& s, double t_gait, const Vec12& q) {
+    TrackSample t;
+    t.t = t_gait;
+    t.segment = opt_.cmd_script.empty() ? 0 : segment_;
+    t.cmd = opt_.cmd;
+    const double cy = std::cos(s.rpy.z()), sy = std::sin(s.rpy.z());
+    t.vx = cy * s.vel_world.x() + sy * s.vel_world.y();
+    t.vy = -sy * s.vel_world.x() + cy * s.vel_world.y();
+    t.wz = s.omega_world.z();
+    t.roll = s.rpy.x();
+    t.pitch = s.rpy.y();
+    t.z = s.com.z();
+    const Vec12& lim = actuators_->limit();
+    for (int i = 0; i < 12; ++i)
+      if (lim(i) > 0.0) t.tau_ratio = std::max(t.tau_ratio, std::abs(tau_applied_(i)) / lim(i));
+    for (int i = 0; i < 12; ++i) {  // motor side: the knee linkage divides by its ratio
+      const double r = i % 3 == 2 ? std::abs(actuators_->KneeRatio(q(i))) : 1.0;
+      t.tau_rated[i] = std::abs(tau_applied_(i)) / r / actuators_->motor(i).rated_torque;
+    }
+    for (int leg = 0; leg < kNumLegs; ++leg) {
+      t.knee_phi = std::max(t.knee_phi, -q(3 * leg + 2) * 180.0 / M_PI);
+      if (s.foot_force_true[leg] < 8.0) continue;
+      mjtNum v6[6];
+      mj_objectVelocity(m_, d_, mjOBJ_BODY, foot_body_[leg], v6, 0);  // [angular; linear], world
+      const Vec3 v = Vec3(v6[3], v6[4], v6[5]) +
+                     Vec3(v6[0], v6[1], v6[2]).cross(Vec3(0.0, 0.0, -foot_radius_));
+      if (controller_->stance()[leg]) {
+        t.slip_sq += v.head<2>().squaredNorm();
+        ++t.loaded_feet;
+      } else {
+        ++t.dragged_feet;  // loaded but already swinging (lift-off drag) or landing early
+      }
+    }
+    tracker_.Add(t);
+  }
+  void PrintCommandSummary(bool fell) const {
+    const auto rows = tracker_.Report(script_, fell);
+    if (rows.empty()) return;
+    CommandTracker::Print(rows);
+    if (!opt_.metrics_csv.empty()) CommandTracker::WriteCsv(opt_.metrics_csv, rows);
+  }
+  // [s] simulation time when the gait (and the command script) starts.
+  double gait_start_time() const { return (offset_ + kStandTicks) * m_->opt.timestep; }
+  const CommandScript& script() const { return script_; }
+
   void PrintTrackingSummary() const {
     if (trk_.n == 0) return;
     const double n = double(trk_.n), vx = trk_.vx / n, z = trk_.z / n;
@@ -634,14 +833,21 @@ class Simulation {
 
   // --- Live control (interactive viewer). Each also updates options(), so a reset
   // with options() starts from the current settings.
+  // Without teleop: the twist command. With teleop the pad drives (SetPad).
   void SetCommand(const Command& c) {
+    if (teleop_) return;
     opt_.cmd = c;
     if (walking()) controller_->SetCommand(c);
   }
   void SetGait(const std::string& name) {
     opt_.gait = name;
-    if (walking()) controller_->SetGait(ResolveGait(name), tick_ - offset_);
+    if (walking())
+      controller_->SetWalkGait(ResolveGait(name), teleop_ ? tick_ - walk_tick0_ : tick_ - offset_);
   }
+  void SetPad(const GamepadState& pad) { pad_ = pad; }
+  const Teleop* teleop() const { return teleop_.get(); }
+  const Teleop::Output& teleop_output() const { return tel_; }
+  double pad_script_end() const { return pad_script_.last_time(); }
   void SetTiming(double control_hz, double delay_ms) {
     opt_.control_hz = control_hz;
     opt_.delay_ms = delay_ms;
@@ -677,7 +883,9 @@ class Simulation {
   // --- Status (viewer).
   const Options& options() const { return opt_; }
   const LocomotionController& controller() const { return *controller_; }
-  bool walking() const { return tick_ - offset_ >= kStandTicks; }
+  bool walking() const {
+    return teleop_ ? phase_ == Phase::kWalk : tick_ - offset_ >= kStandTicks;
+  }
   const RobotState& truth() const { return last_; }          // simulator state
   const RobotState& sensed() const { return last_sensed_; }  // what the controller got
   const std::array<double, kNumLegs>& estimated_contact_force() const { return est_fz_; }
@@ -695,9 +903,24 @@ class Simulation {
   static constexpr long kLogEvery = 33;     // one row per MPC solve
   static constexpr double kSettle = 0.5;    // [s] stand-up: hold the standing pose, then MPC
   static constexpr double kStandUpKp = 100.0, kStandUpKd = 3.0;  // [N m/rad], [N m s/rad]
+  // Teleop lying pose: knees just inside the 140 deg soft limit, thighs turned back to the
+  // 150 deg limit's side so the feet tuck behind the hips (belly about 2 cm up).
+  static constexpr double kLieKneeDeg = 138.0, kLieThighDeg = 145.0;
   long offset_ = 0;                         // ticks of stand-up before the controller starts
   double mass_ = 0.0;
-  Vec12 q_crouch_ = Vec12::Zero(), q_stand_ = Vec12::Zero();
+  Poses poses_;
+  std::unique_ptr<PostureController> posture_;
+  // Who commands the motors: the walking controller, a posture move or the damped mode.
+  enum class Phase { kWalk, kPosture, kDamp };
+  Phase phase_ = Phase::kWalk;
+  std::unique_ptr<Teleop> teleop_;
+  Teleop::Output tel_;
+  GamepadState pad_;
+  PadScript pad_script_;
+  long walk_tick0_ = 0;                     // teleop: tick the walking controller started
+  StateEstimatorParams sp_;
+  Vec3 posture_peak_ = Vec3::Zero();        // motor-side peak torque in the last posture move
+  double posture_fold_ = 0.0;               // [deg] largest knee fold in it
   mjModel* m_;
   mjData* d_;
   Options opt_;
@@ -731,6 +954,9 @@ class Simulation {
     long n = 0;
     double vx = 0, vx_sq = 0, roll_sq = 0, pitch_sq = 0, z = 0, z_sq = 0, tau_peak = 0;
   } trk_;
+  CommandScript script_;
+  CommandTracker tracker_;
+  int segment_ = -1;                // command script segment now applied
   long confusion_[4] = {0, 0, 0, 0};  // [2 * truth + estimate] ticks per foot
   struct KneeEvent {
     double t = 0.0;

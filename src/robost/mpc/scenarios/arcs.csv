@@ -1,0 +1,8 @@
+# Walking and turning together (arcs), with a little sideways.
+t,vx,vy,yaw_rate
+0,0,0,0
+2,0.4,0,0.5
+5,0.6,0,-0.8
+8,0.3,0.1,0.4
+11,0.5,-0.1,-0.4
+14,0,0,0

@@ -1,5 +1,7 @@
 // RS06 Convex MPC / WBIC in MuJoCo: headless runs, or the interactive viewer (viewer.cpp).
+#include <array>
 #include <cstdio>
+#include <sstream>
 #include <cstdlib>
 #include <stdexcept>
 #include <string>
@@ -15,6 +17,7 @@ namespace {
 
 Options ParseArgs(int argc, char** argv) {
   Options o;
+  bool teleop_set = false, lying_set = false;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     auto next = [&]() -> const char* {
@@ -26,11 +29,19 @@ Options ParseArgs(int argc, char** argv) {
     else if (a == "--vx") o.cmd.vx = std::atof(next());
     else if (a == "--vy") o.cmd.vy = std::atof(next());
     else if (a == "--yaw-rate") o.cmd.yaw_rate = std::atof(next());
+    else if (a == "--cmd-script") o.cmd_script = next();
+    else if (a == "--metrics-csv") o.metrics_csv = next();
     else if (a == "--duration") o.duration = std::atof(next());
     else if (a == "--headless") o.headless = true;
     else if (a == "--speed") o.speed = std::atof(next());
     else if (a == "--torque-scale") o.torque_scale = std::atof(next());
     else if (a == "--motor-caps") o.motor_caps = true;
+    else if (a == "--urdf-caps") o.motor_caps = false;
+    else if (a == "--hip-motor") {
+      o.hip_motor = next();
+      if (o.hip_motor != "rs02" && o.hip_motor != "rs06")
+        throw std::runtime_error("--hip-motor: rs02 or rs06");
+    }
     else if (a == "--knee-csv") o.knee_csv = next();
     else if (a == "--no-contact-check") o.contact_check = false;
     else if (a == "--no-swing-ff") o.swing_ff = false;
@@ -48,6 +59,19 @@ Options ParseArgs(int argc, char** argv) {
     else if (a == "--true-state") o.true_state = true;
     else if (a == "--noise-scale") o.noise_scale = std::atof(next());
     else if (a == "--standup") o.standup = std::atof(next());
+    else if (a == "--no-auto-stand") o.auto_stand = false;
+    else if (a == "--teleop") o.teleop = true, teleop_set = true;
+    else if (a == "--no-teleop") o.teleop = false, teleop_set = true;
+    else if (a == "--start-lying") o.start_lying = true, lying_set = true;
+    else if (a == "--start-standing") o.start_lying = false, lying_set = true;
+    else if (a == "--pad-script") o.pad_script = next();
+    else if (a == "--push") {  // t,fx,fy,duration (heading frame), repeatable
+      std::array<double, 4> p{0, 0, 0, 0.1};
+      std::stringstream ss(next());
+      std::string cell;
+      for (int k = 0; k < 4 && std::getline(ss, cell, ','); ++k) p[k] = std::stod(cell);
+      o.pushes.push_back(p);
+    }
     else if (a == "--crouch-deg") o.crouch_deg = std::atof(next());
     else if (a == "--control-hz") o.control_hz = std::atof(next());
     else if (a == "--delay-ms") o.delay_ms = std::atof(next());
@@ -62,7 +86,16 @@ Options ParseArgs(int argc, char** argv) {
   if (!valid) throw std::runtime_error("--gait: stand|trot|flying_trot|bound|pace|pronk|walk|gallop");
   if (!(o.wbic_joint_kp > 0.0 && o.wbic_joint_kd > 0.0))
     throw std::runtime_error("--wbic-joint-kp / --wbic-joint-kd must be > 0 (frames carry FF + PD)");
-  if (o.headless && o.duration <= 0) o.duration = 10.0;
+  // The viewer drives by gamepad from a lying start unless told otherwise; headless runs
+  // use teleop only with a pad script.
+  if (!o.headless && !teleop_set) o.teleop = true;
+  if (!o.headless && o.teleop && !lying_set) o.start_lying = true;
+  if (!o.pad_script.empty()) {
+    o.teleop = true;
+    if (!lying_set) o.start_lying = true;
+  }
+  if (o.headless && o.duration <= 0 && o.cmd_script.empty() && o.pad_script.empty())
+    o.duration = 10.0;
   if (o.crouch_deg > -kKneeSoftFoldQ * 180.0 / M_PI + 0.01 || o.crouch_deg < 70.0)
     throw std::runtime_error("--crouch-deg: 70 .. 140 (knee fold soft limit)");
   return o;
@@ -80,6 +113,7 @@ int RunHeadless(Simulation& sim, double duration) {
       sim.PrintForceSummary();
       sim.PrintActuatorSummary();
       sim.PrintTrackingSummary();
+      sim.PrintCommandSummary(true);
       return 1;
     }
     if (sim.tick() % 500 == 0) sim.Print();
@@ -94,6 +128,7 @@ int RunHeadless(Simulation& sim, double duration) {
   sim.PrintForceSummary();
   sim.PrintActuatorSummary();
   sim.PrintTrackingSummary();
+  sim.PrintCommandSummary(false);
   return 0;
 }
 
@@ -116,7 +151,12 @@ int main(int argc, char** argv) {
       std::printf("RS06 Convex MPC | gait=%s cmd=(%.2f, %.2f, %.2f) | physics 1000 Hz, MPC 30 Hz | "
                   "f_max %.0f N\n",
                   opt.gait.c_str(), opt.cmd.vx, opt.cmd.vy, opt.cmd.yaw_rate, sim.f_max());
-      rc = RunHeadless(sim, opt.duration > 0 ? opt.duration : 10.0);
+      // A script runs to 4 s past its last command unless --duration says otherwise.
+      const double duration =
+          opt.duration > 0          ? opt.duration
+          : !opt.pad_script.empty() ? sim.pad_script_end() + 4.0
+                                    : sim.gait_start_time() + sim.script().last_start() + 4.0;
+      rc = RunHeadless(sim, duration);
     }
     mj_deleteModel(m);
     return rc;

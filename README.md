@@ -193,6 +193,53 @@ MUJOCO_GL=egl robost-evaluate \
 
 Evaluation uses one environment with automatic resets disabled. It stops at the first failure. Completion requires each foot to land on the exit floor, followed by two seconds with all feet beyond x = 7.612 m. Bypassing the stairs fails the trial. The exit boundary comes from the generated course metadata.
 
+### MPC walking with an Xbox gamepad
+
+The MPC viewer starts with the robot lying on the floor and its motors damped, as after power-on. You drive it with an Xbox Series X|S controller:
+
+```bash
+src/robost/mpc/build/rs06_mpc                     # viewer, gamepad teleop, lying start
+src/robost/mpc/build/rs06_mpc --hip-motor rs06 --model runs/mpc/scene_flat_hip06.mjb  # RS06-hip build
+```
+
+| Input | Action |
+|---|---|
+| Left stick | Forward / back (vx) and sideways (vy) |
+| Right stick, left / right | Turn (yaw rate) |
+| A | Stand up from lying or after an e-stop: tuck the legs, crouch, rise (about 4.5 s) |
+| B | Lie down. Works only while the robot stands still. |
+| Y | Switch the walking gait (trot ↔ walk) |
+| LB + RB | Emergency stop. The motors are damped and the robot settles to the floor. |
+
+- **Auto stand.** With the sticks released, the robot stops and stands on four feet.
+- **Push recovery.** If a push moves the standing body faster than 0.15 m/s, the robot steps until it is still again.
+- **Speed limits.** They depend on the hip motor and the gait, from the command-grid sweeps (`src/robost/mpc/src/teleop.cpp`, `LimitsFor`):
+
+  | Hip motor | trot | walk |
+  |---|---|---|
+  | RS02 | vx −0.4…0.8, vy ±0.2, yaw ±0.5 | vx −0.3…0.3, vy ±0.05, yaw ±0.2 |
+  | RS06 | vx −0.4…1.0, vy ±0.4, yaw ±0.8 | vx −0.4…0.4, vy ±0.2, yaw ±0.5 |
+
+  The yaw limit shrinks by up to half at full forward speed.
+- **Without a gamepad.** Use the panel's pads and buttons, or the keyboard:
+  - W/S/A/D/Q/E move and turn.
+  - Enter stands up and Backspace lies down.
+  - G switches the gait.
+  - X is the emergency stop.
+
+**Connecting the controller on Linux.** Over USB it works with the `xpad` kernel driver. Over Bluetooth, use a recent kernel (`hid-microsoft`) or `xpadneo`. The viewer reads the first device that GLFW recognizes as a gamepad. It prints the name and GUID of an unrecognized joystick so that you can add a mapping with `SDL_GAMECONTROLLERCONFIG`.
+
+**Recording and replay.** In the viewer, *record pad* writes the pad input to `runs/mpc/pad_<time>.csv`. Replay a recording, or a hand-written script, without a window:
+
+```bash
+src/robost/mpc/build/rs06_mpc --headless --pad-script src/robost/mpc/scenarios/pad/pad_full.csv --delay-ms 2
+src/robost/mpc/build/rs06_mpc --headless --pad-script src/robost/mpc/scenarios/pad/pad_full.csv --push 11.5,0,250,0.1
+```
+
+- **Pad script format.** Each row is `t,lx,ly,rx,ry,a,b,y,lb,rb`. A row holds until the next one, and `t` is simulation time in seconds.
+- **Pushes.** `--push t,fx,fy,seconds` pushes the base in the heading frame, in newtons. The option can be repeated.
+- **Code for the robot.** The teleop logic (`teleop.hpp`), the posture moves (`posture.hpp`) and the auto stand (`LocomotionController::SetWalkGait`) do not depend on GLFW or the simulator, so the robot computer can reuse them.
+
 ## Training
 
 PPO settings are in `config/rs06_training.json`. Adapt the current checkpoint on mixed terrain:

@@ -70,7 +70,9 @@ add_library(robost_mpc_core
   src/mujoco_robot.cpp
   src/state_estimator.cpp
   src/wbic.cpp
-  src/locomotion_controller.cpp)
+  src/locomotion_controller.cpp
+  src/posture.cpp
+  src/teleop.cpp)
 target_include_directories(robost_mpc_core PUBLIC include)
 target_link_libraries(robost_mpc_core PUBLIC Eigen3::Eigen mujoco::mujoco ${OSQP_TARGET})
 target_compile_options(robost_mpc_core PRIVATE -Wall -Wextra)

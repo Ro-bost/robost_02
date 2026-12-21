@@ -57,11 +57,12 @@ double MotorSpec::MaxTorque(double speed) const {
 
 ActuatorModel::ActuatorModel(mjModel* m, const std::array<int, 12>& dof,
                              const std::array<int, 12>& act, const std::string& knee_csv,
-                             JointCaps caps, double strength_scale)
+                             JointCaps caps, double strength_scale, bool hip_rs06)
     : m_(m), dof_(dof), act_(act), strength_(strength_scale) {
+  if (hip_rs06) hip_ = MotorSpec::RS06();
   for (int j = 0; j < 12; ++j) qpos_[j] = m->jnt_qposadr[m->dof_jntid[dof[j]]];
   joint_cap_ = caps == JointCaps::kUrdf ? std::array<double, 3>{17.0, 23.0, 30.0}
-                                        : std::array<double, 3>{rs02_.peak_torque,
+                                        : std::array<double, 3>{hip_.peak_torque,
                                                                 rs06_.peak_torque, 30.0};
 
   std::ifstream in(knee_csv);
@@ -93,12 +94,13 @@ ActuatorModel::ActuatorModel(mjModel* m, const std::array<int, 12>& dof,
     const int jnt = m_->dof_jntid[dof_[j]];
     m_->jnt_actfrcrange[2 * jnt] = -cap;
     m_->jnt_actfrcrange[2 * jnt + 1] = cap;
+    if (j % 3 == 0) m_->dof_armature[dof_[j]] = hip_.rotor_inertia;
   }
 }
 
 Vec3 ActuatorModel::StaticLegLimit(const Vec3& q) const {
   const double r = std::abs(KneeRatio(q(2)));
-  return Vec3(std::min(joint_cap_[0] * strength_, rs02_.peak_torque * strength_),
+  return Vec3(std::min(joint_cap_[0] * strength_, hip_.peak_torque * strength_),
               std::min(joint_cap_[1] * strength_, rs06_.peak_torque * strength_),
               std::min(joint_cap_[2] * strength_, r * rs06_.peak_torque * strength_));
 }

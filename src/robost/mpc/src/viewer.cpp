@@ -1,5 +1,8 @@
 // Interactive viewer: MuJoCo scene with a Dear ImGui control panel.
 //
+//   Gamepad  Xbox layout (teleop.hpp): left stick vx / vy, right stick yaw rate, A stand up,
+//            B lie down, Y trot <-> walk, LB + RB e-stop. Without a pad: the panel pads,
+//            keyboard W/S A/D Q/E, Enter (A), Backspace (B), G (Y), X (e-stop).
 //   Drive    virtual joystick (mouse drag) or keyboard W/S A/D Q/E -> twist (vx, vy, yaw rate)
 //   Settings gait, WBIC and its gains, motor PD, estimators, control rate / delay, mu, live
 //   Test     pushes on the base, pause, speed, reset
@@ -10,6 +13,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <ctime>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -197,6 +201,46 @@ const ImU32 kWhite = IM_COL32(230, 230, 230, 255), kBlue = IM_COL32(90, 170, 255
             kOrange = IM_COL32(255, 170, 60, 255), kGreen = IM_COL32(90, 220, 120, 255),
             kRed = IM_COL32(255, 80, 80, 255), kGrey = IM_COL32(80, 85, 95, 255);
 
+// The first connected gamepad (GLFW's SDL-style mappings), in the GamepadState convention
+// (sticks y-up). `note` explains a joystick that GLFW does not know as a gamepad.
+GamepadState ReadGamepad(std::string* name, std::string* note) {
+  GamepadState p;
+  note->clear();
+  for (int jid = GLFW_JOYSTICK_1; jid <= GLFW_JOYSTICK_LAST; ++jid) {
+    if (!glfwJoystickPresent(jid)) continue;
+    GLFWgamepadstate st;
+    if (!glfwJoystickIsGamepad(jid) || !glfwGetGamepadState(jid, &st)) {
+      const char* guid = glfwGetJoystickGUID(jid);
+      *note = std::string("joystick '") + glfwGetJoystickName(jid) + "' has no gamepad mapping (GUID " +
+              (guid ? guid : "?") + "): add its SDL_GameControllerDB line via SDL_GAMECONTROLLERCONFIG";
+      continue;
+    }
+    *name = glfwGetGamepadName(jid);
+    p.connected = true;
+    p.lx = st.axes[GLFW_GAMEPAD_AXIS_LEFT_X];
+    p.ly = -st.axes[GLFW_GAMEPAD_AXIS_LEFT_Y];
+    p.rx = st.axes[GLFW_GAMEPAD_AXIS_RIGHT_X];
+    p.ry = -st.axes[GLFW_GAMEPAD_AXIS_RIGHT_Y];
+    p.lt = 0.5 * (st.axes[GLFW_GAMEPAD_AXIS_LEFT_TRIGGER] + 1.0);
+    p.rt = 0.5 * (st.axes[GLFW_GAMEPAD_AXIS_RIGHT_TRIGGER] + 1.0);
+    auto b = [&](int k) { return st.buttons[k] == GLFW_PRESS; };
+    p.a = b(GLFW_GAMEPAD_BUTTON_A);
+    p.b = b(GLFW_GAMEPAD_BUTTON_B);
+    p.x = b(GLFW_GAMEPAD_BUTTON_X);
+    p.y = b(GLFW_GAMEPAD_BUTTON_Y);
+    p.lb = b(GLFW_GAMEPAD_BUTTON_LEFT_BUMPER);
+    p.rb = b(GLFW_GAMEPAD_BUTTON_RIGHT_BUMPER);
+    p.view = b(GLFW_GAMEPAD_BUTTON_BACK);
+    p.menu = b(GLFW_GAMEPAD_BUTTON_START);
+    p.dpad_up = b(GLFW_GAMEPAD_BUTTON_DPAD_UP);
+    p.dpad_down = b(GLFW_GAMEPAD_BUTTON_DPAD_DOWN);
+    p.dpad_left = b(GLFW_GAMEPAD_BUTTON_DPAD_LEFT);
+    p.dpad_right = b(GLFW_GAMEPAD_BUTTON_DPAD_RIGHT);
+    return p;
+  }
+  return p;
+}
+
 // Body-frame (yaw only) velocity of a world vector.
 Vec3 YawFrame(const RobotState& s, const Vec3& v) { return RotZ(s.rpy.z()).transpose() * v; }
 
@@ -264,6 +308,12 @@ int RunViewer(mjModel* m, const Options& start) {
       v->clear();
   };
 
+  // Gamepad / teleop.
+  std::string pad_name, pad_note, pad_note_shown;
+  bool click_a = false, click_b = false, click_y = false, click_estop = false;
+  std::unique_ptr<PadRecorder> recorder;
+  std::string record_path;
+
   bool fallen = false;
   double fallen_at = 0.0;
   // Achieved speed: sim seconds per wall second (smoothed); below the requested speed the
@@ -291,9 +341,58 @@ int RunViewer(mjModel* m, const Options& start) {
     ImGui::Begin("Control", nullptr, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
                                          ImGuiWindowFlags_NoCollapse);
 
+    // Gamepad (teleop).
+    GamepadState pad = ReadGamepad(&pad_name, &pad_note);
+    if (!pad_note.empty() && pad_note != pad_note_shown) {
+      std::printf("%s\n", pad_note.c_str());
+      pad_note_shown = pad_note;
+    }
+    const Teleop* tel = sim->teleop();
+    click_a = click_b = click_y = click_estop = false;
+    if (tel && ImGui::CollapsingHeader("Gamepad", ImGuiTreeNodeFlags_DefaultOpen)) {
+      if (pad.connected)
+        ImGui::TextColored(ImVec4(0.4f, 1, 0.5f, 1), "pad: %s", pad_name.c_str());
+      else
+        ImGui::TextColored(ImVec4(1, 0.7f, 0.3f, 1), "no gamepad: panel pads / keyboard below");
+      if (!pad_note.empty()) ImGui::TextWrapped("%s", pad_note.c_str());
+      const bool estop = tel->mode() == Teleop::Mode::kEStop;
+      ImGui::TextColored(estop ? ImVec4(1, 0.3f, 0.3f, 1) : ImVec4(1, 1, 1, 1), "mode: %s",
+                         Teleop::ModeName(tel->mode()));
+      const CommandLimits lim = tel->limits();
+      ImGui::Text("gait: %s   hip motor: %s", tel->gait().c_str(), tel->hip_motor().c_str());
+      ImGui::Text("limits: vx %+.1f..%+.1f  vy %.1f  yaw %.1f", -lim.vx_back, lim.vx_fwd, lim.vy,
+                  lim.wz);
+      ImGui::TextDisabled("A stand up  B lie down  Y trot/walk  LB+RB e-stop");
+      click_a = ImGui::Button("stand up (A)");
+      ImGui::SameLine();
+      click_b = ImGui::Button("lie down (B)");
+      ImGui::SameLine();
+      click_y = ImGui::Button("gait (Y)");
+      ImGui::SameLine();
+      click_estop = ImGui::Button("E-STOP");
+      if (!recorder) {
+        if (ImGui::Button("record pad")) {
+          char buf[64];
+          const std::time_t now = std::time(nullptr);
+          std::strftime(buf, sizeof buf, "runs/mpc/pad_%Y%m%d_%H%M%S.csv", std::localtime(&now));
+          record_path = buf;
+          recorder = std::make_unique<PadRecorder>(record_path);
+        }
+      } else {
+        if (ImGui::Button("stop recording")) {
+          std::printf("recorded %ld rows to %s (replay: --headless --pad-script %s)\n",
+                      recorder->rows(), record_path.c_str(), record_path.c_str());
+          recorder.reset();
+        }
+        ImGui::SameLine();
+        ImGui::TextColored(ImVec4(1, 0.3f, 0.3f, 1), "REC %s", record_path.c_str());
+      }
+    }
+
     // Drive.
     ImVec2 pad_move(0, 0), pad_turn(0, 0);
-    if (ImGui::CollapsingHeader("Drive (twist)", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (ImGui::CollapsingHeader(tel ? "Drive without a pad" : "Drive (twist)",
+                                ImGuiTreeNodeFlags_DefaultOpen)) {
       ImGui::TextDisabled("left: vx / vy    right: yaw rate");
       const float r = 62.0f;
       Joystick("##move", r, &pad_move);
@@ -302,14 +401,18 @@ int RunViewer(mjModel* m, const Options& start) {
       ImGui::Dummy(ImVec2(0, r * 0.5f));
       Joystick("##turn", r * 0.8f, &pad_turn, true);
       ImGui::EndGroup();
-      ImGui::SliderFloat("vx max [m/s]", &vx_max, 0.1f, 2.0f, "%.2f");
-      ImGui::SliderFloat("vy max [m/s]", &vy_max, 0.05f, 1.0f, "%.2f");
-      ImGui::SliderFloat("yaw rate max [rad/s]", &wz_max, 0.1f, 3.0f, "%.2f");
       ImGui::Checkbox("keyboard  W/S A/D Q/E", &keyboard);
-      ImGui::SliderFloat3("cruise vx vy yaw", cruise, -1.0f, 1.0f, "%.2f");
-      ImGui::SameLine();
-      if (ImGui::Button("0")) cruise[0] = cruise[1] = cruise[2] = 0.0f;
-      ImGui::TextDisabled("cruise is the command while nothing is held");
+      if (!tel) {
+        ImGui::SliderFloat("vx max [m/s]", &vx_max, 0.1f, 2.0f, "%.2f");
+        ImGui::SliderFloat("vy max [m/s]", &vy_max, 0.05f, 1.0f, "%.2f");
+        ImGui::SliderFloat("yaw rate max [rad/s]", &wz_max, 0.1f, 3.0f, "%.2f");
+        ImGui::SliderFloat3("cruise vx vy yaw", cruise, -1.0f, 1.0f, "%.2f");
+        ImGui::SameLine();
+        if (ImGui::Button("0")) cruise[0] = cruise[1] = cruise[2] = 0.0f;
+        ImGui::TextDisabled("cruise is the command while nothing is held");
+      } else {
+        ImGui::TextDisabled("keys: Enter stand up, Backspace lie down, G gait, X e-stop");
+      }
     }
     // Twist: a held pad wins, then held keys, otherwise the cruise command; each of the
     // two inputs (vx / vy and yaw rate) separately.
@@ -322,16 +425,41 @@ int RunViewer(mjModel* m, const Options& start) {
       if (!move_held && (kx != 0.0f || ky != 0.0f)) { jx = kx; jy = ky; move_held = true; }
       if (!turn_held && kw != 0.0f) { jw = kw; turn_held = true; }
     }
-    const Command cmd{move_held ? jx * vx_max : cruise[0], move_held ? jy * vy_max : cruise[1],
-                      turn_held ? jw * wz_max : cruise[2]};
-    sim->SetCommand(cmd);
+    Command cmd{move_held ? jx * vx_max : cruise[0], move_held ? jy * vy_max : cruise[1],
+                turn_held ? jw * wz_max : cruise[2]};
+    if (tel) {
+      // Without a pad, the panel pads / keys / buttons act as one (same teleop path).
+      if (!pad.connected) {
+        pad.connected = true;
+        pad.ly = jx;
+        pad.lx = -jy;
+        pad.rx = -jw;
+        if (!move_held) pad.lx = pad.ly = 0.0;
+        if (!turn_held) pad.rx = 0.0;
+      }
+      const bool keys = keyboard && !ImGui::GetIO().WantCaptureKeyboard;
+      auto key = [&](int k) { return keys && glfwGetKey(window, k) == GLFW_PRESS; };
+      pad.a |= click_a || key(GLFW_KEY_ENTER);
+      pad.b |= click_b || key(GLFW_KEY_BACKSPACE);
+      pad.y |= click_y || key(GLFW_KEY_G);
+      if (click_estop || key(GLFW_KEY_X)) pad.lb = pad.rb = true;
+      sim->SetPad(pad);
+      if (recorder) recorder->Add(sim->d()->time, pad);
+      cmd = sim->teleop_output().cmd;
+    } else {
+      sim->SetCommand(cmd);
+    }
 
     // Gait and controller.
     if (ImGui::CollapsingHeader("Gait / controller", ImGuiTreeNodeFlags_DefaultOpen)) {
-      int gait = 0;
-      for (int i = 0; i < kNumGaits; ++i)
-        if (opt.gait == kGaits[i]) gait = i;
-      if (ImGui::Combo("gait", &gait, kGaits, kNumGaits)) sim->SetGait(kGaits[gait]);
+      if (tel) {
+        ImGui::Text("gait: %s (Y switches)", tel->gait().c_str());
+      } else {
+        int gait = 0;
+        for (int i = 0; i < kNumGaits; ++i)
+          if (opt.gait == kGaits[i]) gait = i;
+        if (ImGui::Combo("gait", &gait, kGaits, kNumGaits)) sim->SetGait(kGaits[gait]);
+      }
 
       bool wbic = opt.wbic;
       if (ImGui::Checkbox("WBIC (off: Convex MPC J^T f + bias)", &wbic)) sim->SetWbic(wbic);
@@ -405,7 +533,8 @@ int RunViewer(mjModel* m, const Options& start) {
       if (fallen)
         ImGui::TextColored(ImVec4(1, 0.3f, 0.3f, 1), "FALLEN at %.2f s  -> reset (R)", fallen_at);
       else
-        ImGui::Text("t %.2f s   %s%s", t, sim->walking() ? "walking" : "standing up",
+        ImGui::Text("t %.2f s   %s%s", t,
+                    tel ? Teleop::ModeName(tel->mode()) : sim->walking() ? "walking" : "standing up",
                     view.paused ? "   PAUSED" : "");
       const bool slow = !view.paused && !fallen && rt_factor < 0.9 * speed;
       ImGui::TextColored(slow ? ImVec4(1, 0.6f, 0.2f, 1) : ImVec4(0.6f, 0.6f, 0.6f, 1),
@@ -531,7 +660,7 @@ int RunViewer(mjModel* m, const Options& start) {
     mjr_render(viewport, &scn, &con);
     if (view.help)
       mjr_overlay(mjFONT_NORMAL, mjGRID_BOTTOMLEFT, viewport,
-                  "drive: W/S A/D Q/E or the pads\nmouse left: orbit  right: pan  wheel: zoom\n"
+                  "drive: Xbox pad, or W/S A/D Q/E + Enter/Backspace/G/X\nmouse left: orbit  right: pan  wheel: zoom\n"
                   "T: follow <-> free camera   1-5: views\nSpace: pause  R: reset  H: hide help  Esc: quit",
                   "", &con);
     ImGui::Render();

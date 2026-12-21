@@ -44,8 +44,10 @@ struct Gait {
   static Gait Pace() { return {"pace", 10, {0, 5, 0, 5}, {5, 5, 5, 5}}; }
   // Pronk: all four legs jump synchronously with flight phase (Di Carlo 2018, Kim 2019)
   static Gait Pronk() { return {"pronk", 10, {0, 0, 0, 0}, {4, 4, 4, 4}}; }
-  // Walk: 4-beat crawl with 3 legs in stance (75% duty factor)
-  static Gait Walk() { return {"walk", 12, {0, 6, 9, 3}, {9, 9, 9, 9}}; }
+  // Walk: 4-beat crawl with 3 legs in stance (75% duty factor), the slow gait.
+  // 24 x 33 ms = 0.8 s cycle, 0.2 s swing (the old 0.4 s / 0.1 s cycle hit the knee cap
+  // in swing even in place). The MPC horizon stays 10 steps.
+  static Gait Walk() { return {"walk", 24, {0, 12, 18, 6}, {18, 18, 18, 18}}; }
   // Gallop: rotary gallop with staggered sequence (Di Carlo 2018, Kim 2019)
   static Gait Gallop() { return {"gallop", 10, {0, 2, 7, 5}, {4, 4, 4, 4}}; }
 };
@@ -65,6 +67,19 @@ struct ControllerConfig {
   double foothold_kv = 0.15;    // [s] velocity feedback (closer to sqrt(h/g) ~ 0.19)
   double max_lin_acc = 1.5;     // [m/s^2] command ramp
   double max_yaw_acc = 3.0;     // [rad/s^2]
+  // Auto stand (SetWalkGait): with no command the robot stands on four feet instead of
+  // stepping in place. Once the target and the ramped command have been zero for
+  // idle_ticks, the next scheduled liftoff is skipped and the gait becomes Stand (every
+  // foot is down at that moment in trot and walk); a new command starts the walking gait.
+  bool auto_stand = true;
+  double idle_v = 0.02;         // [m/s] ramped command counted as stopped
+  double idle_w = 0.05;         // [rad/s]
+  int idle_ticks = 200;         // 0.2 s
+  // Push recovery: a standing robot pushed past recover_v starts stepping with the walking
+  // gait (zero command: it steps back under itself) and stands again once the body is
+  // slower than settle_v. Standing alone cannot catch a hard side push; stepping can.
+  double recover_v = 0.15;      // [m/s] horizontal body speed
+  double settle_v = 0.10;       // [m/s]
   // Flat ground: a scheduled stance leg gets its MPC force only while its foot really
   // touches the ground. A foot that has not landed (or bounced off) holds its xy and
   // reaches down instead, and the MPC plans that step without it.
@@ -102,6 +117,12 @@ class LocomotionController {
 
   // Takes effect at the next MPC tick so gait segments stay aligned with MPC.
   void SetGait(const Gait& gait, long tick);
+  // The gait to walk with. With auto_stand the robot stands while there is no command and
+  // walks with this gait when one comes; "stand" means stand only. Without auto_stand it
+  // is SetGait.
+  void SetWalkGait(const Gait& gait, long tick);
+  // Standing on four feet (the Stand gait), e.g. after auto stand.
+  bool standing() const;
   void SetCommand(const Command& cmd) { target_cmd_ = cmd; }
   // The command after the acceleration ramp (what the controller tracks now).
   const Command& command() const { return cmd_; }
@@ -139,6 +160,7 @@ class LocomotionController {
   void GainCap(const Vec3& q_leg, Vec3* kp_max, Vec3* kd_max) const;
   void RunMpc(long tick, double segment_pos, const RobotState& s);
   Vec3 Foothold(int leg, const RobotState& s, double t_ahead = 0.0) const;
+  void AutoStand(long tick, const RobotState& s);
 
   ControllerConfig cfg_;
   ConvexMpc mpc_;
@@ -148,6 +170,10 @@ class LocomotionController {
   long wbc_tick_ = 0;
   Gait gait_ = Gait::Stand();
   long gait_start_tick_ = 0;
+  Gait walk_gait_ = Gait::Stand();
+  bool has_walk_gait_ = false;  // SetWalkGait was given a walking gait
+  int idle_count_ = 0;          // ticks with no command
+  bool stand_pending_ = false;  // stand at the next liftoff
   Command target_cmd_;
   Command cmd_;
 
