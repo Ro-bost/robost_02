@@ -61,6 +61,9 @@ struct ControllerConfig {
   MpcParams mpc;
   int ticks_per_mpc = 33;       // MPC prediction step: 33 x 1 ms = 33 ms
   int ticks_per_solve = 10;     // MPC re-solve interval: 10 ms (100 Hz)
+  // One tick = physics_dt. Update may be called less often than every tick (control rate
+  // below 1 kHz: --control-hz); the counts and rates below are in ticks / seconds and do
+  // not depend on how often it is called.
   double physics_dt = 0.001;
   double swing_height = 0.05;   // [m] apex above the higher of liftoff / touchdown
   double touchdown_depth = 0.01;  // [m] swing ends this far below ground for firm contact
@@ -80,6 +83,16 @@ struct ControllerConfig {
   // slower than settle_v. Standing alone cannot catch a hard side push; stepping can.
   double recover_v = 0.15;      // [m/s] horizontal body speed
   double settle_v = 0.10;       // [m/s]
+  // After a push the robot stops where the push left it (as a Go2 does): while it recovers
+  // with no command, the MPC position and yaw references follow the body (only the speed
+  // is brought to zero), and standing starts centered over the feet. Off: the references
+  // stay where the robot stood before the push and pull the body back there.
+  bool follow_on_recover = true;
+  // Auto stand waits until every foot is within stand_foot_tol of its nominal spot under
+  // the body (zero-command steps put the feet there), so the robot does not stop on
+  // slanted legs; after stand_square_timeout it stands anyway.
+  double stand_foot_tol = 0.03;     // [m]
+  double stand_square_timeout = 2.0;  // [s]
   // Flat ground: a scheduled stance leg gets its MPC force only while its foot really
   // touches the ground. A foot that has not landed (or bounced off) holds its xy and
   // reaches down instead, and the MPC plans that step without it.
@@ -142,7 +155,8 @@ class LocomotionController {
   }
   const ControllerConfig& config() const { return cfg_; }
 
-  // Call once per control tick; runs the MPC when tick % ticks_per_solve == 0.
+  // Call once per control period with the current tick; runs the MPC whenever a multiple
+  // of ticks_per_solve has been reached since the last call.
   // Returns the motors' MIT frames (torque only unless motor-side PD is in use).
   JointCommand Update(long tick, const RobotState& s);
 
@@ -153,6 +167,16 @@ class LocomotionController {
   const std::array<bool, kNumLegs>& stance() const { return was_stance_; }
   // Flat ground: ticks each leg spent scheduled in stance without ground contact.
   const std::array<long, kNumLegs>& late_ticks() const { return late_ticks_; }
+
+  // How square the robot stands now: feet against their nominal spots and the body against
+  // the feet and the references (debug / tests).
+  struct StanceCheck {
+    double foot_err = 0.0;   // [m] largest horizontal foot offset from its nominal spot
+    double body_err = 0.0;   // [m] CoM xy offset from where the feet put it (their centroid)
+    double xy_ref_err = 0.0; // [m] CoM xy offset from the MPC position reference
+    double yaw_ref_err = 0.0;  // [rad] yaw minus the MPC yaw reference
+  };
+  StanceCheck CheckStance(const RobotState& s) const;
 
  private:
   bool ContactCheck() const;
@@ -172,8 +196,12 @@ class LocomotionController {
   long gait_start_tick_ = 0;
   Gait walk_gait_ = Gait::Stand();
   bool has_walk_gait_ = false;  // SetWalkGait was given a walking gait
+  long last_update_tick_ = -1;  // tick of the previous Update
+  long step_ticks_ = 1;         // ticks since the previous Update (control period)
   int idle_count_ = 0;          // ticks with no command
   bool stand_pending_ = false;  // stand at the next liftoff
+  long pending_ticks_ = 0;      // ticks stand_pending_ has waited for square feet
+  bool recovering_ = false;     // stepping after a push, with no command
   Command target_cmd_;
   Command cmd_;
 

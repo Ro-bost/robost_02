@@ -46,6 +46,22 @@ void LocomotionController::SetWalkGait(const Gait& gait, long tick) {
   }
 }
 
+LocomotionController::StanceCheck LocomotionController::CheckStance(const RobotState& s) const {
+  StanceCheck c;
+  const Mat3 Rz = RotZ(s.rpy.z());
+  Vec3 centroid = Vec3::Zero(), nominal_mean = Vec3::Zero();
+  for (int leg = 0; leg < kNumLegs; ++leg) {
+    const Vec3 off = s.foot_world[leg] - (s.com + Rz * nominal_foot_[leg]);
+    c.foot_err = std::max(c.foot_err, off.head<2>().norm());
+    centroid += s.foot_world[leg] / kNumLegs;
+    nominal_mean += nominal_foot_[leg] / kNumLegs;
+  }
+  c.body_err = (s.com - (centroid - Rz * nominal_mean)).head<2>().norm();
+  c.xy_ref_err = (s.com.head<2>() - xy_des_).norm();
+  c.yaw_ref_err = std::remainder(s.rpy.z() - yaw_des_, 2.0 * M_PI);
+  return c;
+}
+
 bool LocomotionController::standing() const { return std::strcmp(gait_.name, "stand") == 0; }
 
 void LocomotionController::AutoStand(long tick, const RobotState& s) {
@@ -55,17 +71,25 @@ void LocomotionController::AutoStand(long tick, const RobotState& s) {
   const bool target_idle = zero(target_cmd_, 1e-6, 1e-6);
   const double speed = s.vel_world.head<2>().norm();
   if (standing()) {
-    if (!target_idle || speed > cfg_.recover_v) SetGait(walk_gait_, tick);
+    if (!target_idle || speed > cfg_.recover_v) {
+      SetGait(walk_gait_, tick);
+      recovering_ = target_idle && cfg_.follow_on_recover;
+    }
     idle_count_ = 0;
     return;
   }
   if (!target_idle) {
     idle_count_ = 0;
     stand_pending_ = false;
+    recovering_ = false;
     return;
   }
-  idle_count_ = zero(cmd_, cfg_.idle_v, cfg_.idle_w) && speed < cfg_.settle_v ? idle_count_ + 1 : 0;
-  if (idle_count_ >= cfg_.idle_ticks) stand_pending_ = true;
+  idle_count_ = zero(cmd_, cfg_.idle_v, cfg_.idle_w) && speed < cfg_.settle_v
+                    ? idle_count_ + static_cast<int>(step_ticks_) : 0;
+  if (idle_count_ >= cfg_.idle_ticks && !stand_pending_) {
+    stand_pending_ = true;
+    pending_ticks_ = 0;
+  }
 }
 
 void LocomotionController::GainCap(const Vec3& q_leg, Vec3* kp_max, Vec3* kd_max) const {
@@ -76,6 +100,8 @@ void LocomotionController::GainCap(const Vec3& q_leg, Vec3* kp_max, Vec3* kd_max
 }
 
 JointCommand LocomotionController::Update(long tick, const RobotState& s) {
+  step_ticks_ = last_update_tick_ < 0 ? 1 : std::max(1L, tick - last_update_tick_);
+  last_update_tick_ = tick;
   if (cfg_.auto_stand && has_walk_gait_) AutoStand(tick, s);
   long rel = std::max(0L, tick - gait_start_tick_);
   double segment_pos = std::fmod(static_cast<double>(rel) / cfg_.ticks_per_mpc, gait_.segments);
@@ -87,9 +113,23 @@ JointCommand LocomotionController::Update(long tick, const RobotState& s) {
       if (was_stance_[leg]) lift = true;
       else swinging = true;
     }
-    if (lift && !swinging) {
+    // ... and with the feet square under the body (or after waiting too long for that).
+    const bool square = CheckStance(s).foot_err <= cfg_.stand_foot_tol ||
+                        (pending_ticks_ += step_ticks_) * cfg_.physics_dt >= cfg_.stand_square_timeout;
+    if (lift && !swinging && square) {
       SetGait(Gait::Stand(), tick);
       stand_pending_ = false;
+      if (cfg_.follow_on_recover) {
+        // Stand where the feet are: the body centered over them, heading as it is.
+        Vec3 centroid = Vec3::Zero(), nominal_mean = Vec3::Zero();
+        for (int leg = 0; leg < kNumLegs; ++leg) {
+          centroid += s.foot_world[leg] / kNumLegs;
+          nominal_mean += nominal_foot_[leg] / kNumLegs;
+        }
+        xy_des_ = (centroid - RotZ(s.rpy.z()) * nominal_mean).head<2>();
+        yaw_des_ = s.rpy.z();
+      }
+      recovering_ = false;
       rel = std::max(0L, tick - gait_start_tick_);
       segment_pos = std::fmod(static_cast<double>(rel) / cfg_.ticks_per_mpc, gait_.segments);
     }
@@ -104,7 +144,7 @@ JointCommand LocomotionController::Update(long tick, const RobotState& s) {
     was_stance_[leg] = stance[leg];
     // Debounce: a touchdown bounce or a single noisy sample does not flip the state.
     const bool raw = s.foot_force[leg] >= cfg_.contact_force;
-    touch_change_[leg] = raw == touching_[leg] ? 0 : touch_change_[leg] + 1;
+    touch_change_[leg] = raw == touching_[leg] ? 0 : touch_change_[leg] + static_cast<int>(step_ticks_);
     if (touch_change_[leg] >= cfg_.contact_debounce) {
       touching_[leg] = raw;
       touch_change_[leg] = 0;
@@ -125,7 +165,7 @@ JointCommand LocomotionController::Update(long tick, const RobotState& s) {
   auto ramp = [](double cur, double target, double max_step) {
     return cur + std::clamp(target - cur, -max_step, max_step);
   };
-  const double dt = cfg_.physics_dt;
+  const double dt = step_ticks_ * cfg_.physics_dt;  // control period
   cmd_.vx = ramp(cmd_.vx, target_cmd_.vx, cfg_.max_lin_acc * dt);
   cmd_.vy = ramp(cmd_.vy, target_cmd_.vy, cfg_.max_lin_acc * dt);
   cmd_.yaw_rate = ramp(cmd_.yaw_rate, target_cmd_.yaw_rate, cfg_.max_yaw_acc * dt);
@@ -133,7 +173,10 @@ JointCommand LocomotionController::Update(long tick, const RobotState& s) {
   // ticks_per_solve; forces are held constant between solves.
   // A foot that lands between solves gets its force right away instead of after
   // up to ticks_per_solve ms of carrying nothing.
-  if (tick % cfg_.ticks_per_solve == 0 || (check && landed)) RunMpc(tick, segment_pos, s);
+  // A multiple of ticks_per_solve in (previous call, this call]: at 1 kHz tick % n == 0.
+  const long n_solve = cfg_.ticks_per_solve;
+  const bool due = tick / n_solve != (tick - step_ticks_) / n_solve || last_solve_tick_ < 0;
+  if (due || (check && landed)) RunMpc(tick, segment_pos, s);
 
   Vec12 tau;
   JointCommand motor;  // motor-side PD of the swing legs; tau_ff set at the end
@@ -167,7 +210,7 @@ JointCommand LocomotionController::Update(long tick, const RobotState& s) {
       // hold the foot in xy and keep pushing it down. The xy hold is where the foot was
       // when it lost contact (or the swing ended), so a foot that still brushes the
       // ground is not dragged and adds no thrust or braking.
-      ++late_ticks_[leg];
+      late_ticks_[leg] += step_ticks_;
       if (!reaching_[leg]) anchor_[leg] = s.foot_world[leg];
       reaching_[leg] = true;
       Vec3 pos = anchor_[leg];
@@ -253,7 +296,7 @@ JointCommand LocomotionController::Update(long tick, const RobotState& s) {
   // WBIC tasks in priority order: body orientation, body position (CoM reference), swing feet.
   const WbicParams& wp = wbic_.params();
   const int nv = static_cast<int>(s.A.rows());
-  const double t_ref = (tick - wbc_tick_) * dt;
+  const double t_ref = (tick - wbc_tick_) * cfg_.physics_dt;
   std::vector<WbicTask> tasks;
   WbicTask ori;
   ori.J = Eigen::MatrixXd::Zero(3, nv);
@@ -318,6 +361,11 @@ void LocomotionController::RunMpc(long tick, double segment_pos, const RobotStat
   MpcProblem prob;
   prob.x0 << s.rpy, s.com, s.omega_world, s.vel_world;
 
+  // Recovering from a push: the references follow the body, so the MPC only stops it.
+  if (recovering_) {
+    xy_des_ = s.com.head<2>();
+    yaw_des_ = s.rpy.z();
+  }
   // Keep the yaw reference on the same branch as the measured yaw.
   yaw_des_ += cmd_.yaw_rate * solve_dt;
   yaw_des_ = s.rpy.z() + std::remainder(yaw_des_ - s.rpy.z(), 2.0 * M_PI);

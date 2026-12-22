@@ -546,7 +546,10 @@ class Simulation {
     JointState(&q_now, &qd_now);
     const Vec12 tau_cmd = frame.Torque(q_now, qd_now);
     if (!teleop_ && ctrl_tick > kStandTicks + 1000) Track(s);
-    if (phase_ == Phase::kWalk) TrackKneeFold(s);
+    if (phase_ == Phase::kWalk) {
+      TrackKneeFold(s);
+      ReportStance(s, sc);
+    }
     tau_applied_ = actuators_->Apply(d_, tau_cmd);
     if (phase_ == Phase::kPosture) {
       for (int i = 0; i < 12; ++i) {
@@ -586,6 +589,32 @@ class Simulation {
     const bool upright = std::abs(s.rpy.x()) < 0.8 && std::abs(s.rpy.y()) < 0.9;
     if (phase_ != Phase::kWalk) return upright;  // lying or moving between postures
     return s.com.z() > 0.10 && upright;
+  }
+
+  // Each time the robot comes to stand on four feet: 0.5 s later, how square it stands
+  // (feet against their nominal spots, body against the feet: ground truth `s`; body
+  // against the MPC references: the controller's view `sc`, whose position drifts).
+  void ReportStance(const RobotState& s, const RobotState& sc) {
+    const bool standing = controller_->standing();
+    if (standing && !was_standing_) stand_tick_ = tick_;
+    if (!standing && was_standing_)
+      std::printf("t=%6.2fs stepping (%s)\n", d_->time,
+                  opt_.cmd.vx == 0.0 && opt_.cmd.vy == 0.0 && opt_.cmd.yaw_rate == 0.0
+                      ? "no command: push recovery" : "command");
+    was_standing_ = standing;
+    if (standing && stand_tick_ >= 0 && tick_ - stand_tick_ == 500) {
+      auto c = controller_->CheckStance(s);
+      const auto cs = controller_->CheckStance(sc);
+      c.xy_ref_err = cs.xy_ref_err;
+      c.yaw_ref_err = cs.yaw_ref_err;
+      char since[48] = "";
+      if (push_tick_ >= 0 && push_tick_ < stand_tick_)
+        std::snprintf(since, sizeof since, ", %.2f s after the push", (stand_tick_ - push_tick_) * m_->opt.timestep);
+      std::printf("t=%6.2fs standing (from %.2f s%s): foot off nominal max %.1f cm, body off "
+                  "feet %.1f cm, off xy ref %.1f cm, yaw off ref %.1f deg\n",
+                  d_->time, stand_tick_ * m_->opt.timestep, since, 100 * c.foot_err,
+                  100 * c.body_err, 100 * c.xy_ref_err, c.yaw_ref_err * 180.0 / M_PI);
+    }
   }
 
   // Teleop, once per physics tick: pad input -> mode events -> posture moves / walking.
@@ -652,6 +681,7 @@ class Simulation {
     for (int leg = 0; leg < kNumLegs; ++leg) sp.ground_z += s.foot_world[leg].z() / kNumLegs;
     state_est_ = std::make_unique<StateEstimator>(sp, m_->opt.timestep);
     walk_tick0_ = tick_;
+    was_standing_ = false;  // the walking gait runs until auto stand: not a push
     phase_ = Phase::kWalk;
     opt_.cmd = Command{};
     controller_->SetCommand(opt_.cmd);
@@ -950,6 +980,7 @@ class Simulation {
   void Push(const Vec3& force, double seconds) {
     push_force_ = force;
     push_ticks_ = std::lround(seconds / m_->opt.timestep);
+    push_tick_ = tick_;
   }
 
   // --- Status (viewer).
@@ -1054,6 +1085,9 @@ class Simulation {
   std::array<double, kNumLegs> est_fz_{};
   Vec3 push_force_ = Vec3::Zero();
   long push_ticks_ = 0;
+  long push_tick_ = -1;      // tick of the last push (ReportStance)
+  long stand_tick_ = -1;     // tick the robot last came to stand
+  bool was_standing_ = false;
 };
 
 }  // namespace robost_mpc

@@ -213,7 +213,7 @@ src/robost/mpc/build/rs06_mpc --hip-motor rs06 --model runs/mpc/scene_flat_hip06
 
 - **Sitting and rising, as a Go2 does.** The feet stay where they stand while the body moves straight down and up, so they do not slide (about 0.3 cm of slip in simulation). Only lying on the belly and getting up from it slide the feet by 2 to 3 cm: the knees cannot fold far enough to bring the belly down over the feet, so the feet move behind the hips. The robot lies on its belly only after power-on, after an e-stop, or when you press B while it sits.
 - **Auto stand.** With the sticks released, the robot stops and stands on four feet.
-- **Push recovery.** If a push moves the standing body faster than 0.15 m/s, the robot steps until it is still again.
+- **Push recovery.** If a push moves the standing body faster than 0.15 m/s, the robot steps until it is still again. It stops where the push left it and keeps the heading it has, as a Go2 does; it does not walk back. Before standing it steps until every foot is within 3 cm of its spot under the body (at most 2 s more), so it does not stop on slanted legs. In simulation (1 kHz control, 2 ms delay, 0.1 s pushes) it holds 300 N to the side, 300 N forward and 180 N backward; a 200 N backward push tips it over.
 - **Speed limits.** They depend on the hip motor and the gait, from the command-grid sweeps (`src/robost/mpc/src/teleop.cpp`, `LimitsFor`):
 
   | Hip motor | trot | walk |
