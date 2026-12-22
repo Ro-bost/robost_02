@@ -5,10 +5,11 @@
 #include <cmath>
 #include <functional>
 #include <memory>
+#include <vector>
 
 #include "robost_mpc/convex_mpc.hpp"
 #include "robost_mpc/joint_command.hpp"
-#include "robost_mpc/mujoco_robot.hpp"
+#include "robost_mpc/robot_state.hpp"
 #include "robost_mpc/wbic.hpp"
 
 namespace robost_mpc {
@@ -111,13 +112,20 @@ struct ControllerConfig {
   // references into joint torques with the full multi-body dynamics.
   bool use_wbic = false;
   WbicParams wbic;
-  // Every motor frame carries torque feedforward and PD (MIT frames). Swing legs: the swing
-  // law's stiffness and damping mapped to the joints (diagonal of Jb^T Kp Jb, Jb^T Kd Jb,
-  // within the MIT gain range) run in the motors; the host sends the rest as tau_ff.
-  // WBIC: its joint PD (WbicParams::joint_kp / joint_kd) runs in the motors.
+  // Every motor frame carries torque feedforward and PD (MIT frames). Swing legs and stance
+  // legs reaching for the ground: the foot PD's stiffness and damping mapped to the joints
+  // (diagonal of J^T Kp J, J^T Kd J, within the MIT gain range) run in the motors; the host
+  // sends the rest as tau_ff. WBIC: its joint PD (WbicParams::joint_kp / joint_kd) runs in
+  // the motors. The gains here are joint-side; Transmission (transmission.hpp) turns a
+  // frame into the motor's own (knee through its linkage).
   // [s] the motor targets lead the reference by this much: a frame acts from about one
   // delay after it is computed until the next one (delay + half the hold time).
   double motor_lead = 0.0;
+  // [s] MPC computing time: a solve's forces replace the held ones this long after the state
+  // it started from (0: at once, as if the solve took no time). On the robot the MPC takes
+  // milliseconds (1-3 ms on a desktop CPU) and runs beside the control loop; this lets the
+  // simulation test that.
+  double mpc_delay = 0.0;
   // Knee four-bar ratio d(motor)/d(knee) at a knee angle; scales the knee's MIT gain range
   // by r^2. Unset: ratio 1.
   std::function<double(double)> knee_ratio;
@@ -143,6 +151,7 @@ class LocomotionController {
   // Live settings (interactive viewer). Each applies from the next Update.
   void SetUseWbic(bool on) { cfg_.use_wbic = on; }
   void SetMotorLead(double seconds) { cfg_.motor_lead = seconds; }
+  void SetMpcDelay(double seconds) { cfg_.mpc_delay = seconds; }
   void SetWbicParams(const WbicParams& p) {
     cfg_.wbic = p;
     wbic_ = Wbic(p);
@@ -161,6 +170,7 @@ class LocomotionController {
   JointCommand Update(long tick, const RobotState& s);
 
   const MpcSolution& last_solution() const { return last_; }
+  long mpc_solves() const { return mpc_solves_; }  // MPC solves so far (profiling)
   const Gait& gait() const { return gait_; }
   const Vec12& forces() const { return forces_; }
   // Scheduled stance per leg from the last Update() (debug/logging).
@@ -182,7 +192,22 @@ class LocomotionController {
   bool ContactCheck() const;
   // Largest joint-side MIT kp / kd of one leg at joint angles q_leg (knee: times r^2).
   void GainCap(const Vec3& q_leg, Vec3* kp_max, Vec3* kd_max) const;
+  // Moves a Cartesian PD (gains kp, kd along the axes of J's frame) into the motors: they
+  // carry the diagonal of its joint stiffness and damping (J^T Kp J, J^T Kd J, within the MIT
+  // gain range) around joint targets from the linearized IK of the reference (pos_err, and
+  // vel_ref: the reference velocity the joints must produce), so it acts between frames and
+  // without the transport delay; the host keeps the rest: tau_ff = tau - (the motors' PD
+  // part at the host's state). Swing legs and stance legs reaching for the ground.
+  void PdToMotors(int leg, const Mat3& J, const Vec3& kp, const Vec3& kd, const Vec3& pos_err,
+                  const Vec3& vel_ref, const RobotState& s, Vec3* tau_leg,
+                  JointCommand* motor) const;
+  // The MPC in three steps, so a robot can run the solve beside the control loop:
+  // BuildMpcProblem (references, contact plan, lever arms; control loop), mpc_.Solve, and
+  // AcceptMpc (the forces take over once mpc_delay has passed; ApplyDueMpc at each Update).
   void RunMpc(long tick, double segment_pos, const RobotState& s);
+  void BuildMpcProblem(long tick, double segment_pos, const RobotState& s);
+  void AcceptMpc(long tick, const MpcSolution& sol);
+  void ApplyDueMpc(long tick);
   Vec3 Foothold(int leg, const RobotState& s, double t_ahead = 0.0) const;
   void AutoStand(long tick, const RobotState& s);
 
@@ -223,6 +248,17 @@ class LocomotionController {
   FootArray anchor_;                       // its xy hold while reaching
   std::array<bool, kNumLegs> early_{};     // swing foot that touched down early: in stance now
   std::array<Mat3, kNumLegs> jb_prev_;     // body-frame leg Jacobian of the last tick (J_dot)
+  std::vector<WbicTask> tasks_;            // WBIC tasks of the current tick (storage reused)
+  MpcProblem mpc_prob_;                    // the last MPC problem (storage reused)
+  long mpc_solves_ = 0;
+  struct PendingMpc {                      // a solve whose forces are not in use yet
+    long ready_tick = 0;
+    bool ok = false;
+    Vec12 forces = Vec12::Zero();
+  };
+  static constexpr int kMaxPending = 16;
+  std::array<PendingMpc, kMaxPending> pending_;  // ring buffer, oldest at pending_head_
+  int pending_head_ = 0, pending_n_ = 0;
   MpcSolution last_;
 };
 

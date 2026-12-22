@@ -13,7 +13,7 @@
 #include <array>
 #include <random>
 
-#include "robost_mpc/mujoco_robot.hpp"
+#include "robost_mpc/robot_state.hpp"
 
 namespace robost_mpc {
 
@@ -29,26 +29,27 @@ struct SensorNoise {
 class ContactEstimator {
  public:
   // `dof`: DOF index of the 12 leg joints in controller order. `damping`: model joint damping.
-  ContactEstimator(const std::array<int, 12>& dof, const Eigen::VectorXd& damping, double dt,
+  ContactEstimator(const std::array<int, 12>& dof, const VecNv& damping,
                    const SensorNoise& noise, double cutoff_hz = 40.0);
 
-  // Call once per tick after the state is read. `qvel`/`base_qacc` are simulator values that
-  // stand in for the encoder and IMU (noise is added here), `tau_applied` is the torque the
-  // motors delivered during the last step, `known_applied` the model's own joint force term.
+  // Call once per control period after the state is read. `dt`: time since the previous call
+  // [s] (the encoder speeds are differentiated over it, and the low-pass filter's cutoff
+  // holds at any rate). `qvel`/`base_qacc` are simulator values that stand in for the encoder
+  // and IMU (noise is added here), `tau_applied` is the torque the motors delivered during
+  // the last step, `known_applied` the model's own joint force term.
   // Returns the estimated normal force on each foot [N] (>= 0).
-  std::array<double, kNumLegs> Update(const RobotState& s, const Eigen::VectorXd& qvel,
-                                      const Eigen::VectorXd& base_qacc,
-                                      const Eigen::VectorXd& known_applied,
+  std::array<double, kNumLegs> Update(double dt, const RobotState& s, const VecNv& qvel,
+                                      const VecNv& base_qacc, const VecNv& known_applied,
                                       const Vec12& tau_applied);
 
  private:
   std::array<int, 12> dof_;
-  Eigen::VectorXd damping_;
-  double dt_, alpha_;
+  VecNv damping_;
+  double rc_;  // low-pass time constant [s]
   SensorNoise noise_;
   std::mt19937 rng_;
   std::normal_distribution<double> gauss_{0.0, 1.0};
-  Eigen::VectorXd v_prev_;
+  VecNv v_prev_ = VecNv::Zero();
   bool have_prev_ = false;
   Vec12 resid_ = Vec12::Zero();
 };

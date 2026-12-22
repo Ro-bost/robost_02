@@ -6,7 +6,7 @@
 #include <vector>
 
 #include "robost_mpc/joint_command.hpp"
-#include "robost_mpc/mujoco_robot.hpp"
+#include "robost_mpc/robot_state.hpp"
 
 namespace robost_mpc {
 

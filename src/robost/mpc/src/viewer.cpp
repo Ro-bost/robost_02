@@ -491,9 +491,11 @@ int RunViewer(mjModel* m, const Options& start) {
       for (int i = 0; i < 3; ++i)
         if (std::abs(opt.control_hz - kRateHz[i]) < 1.0) rate = i;
       int delay = int(std::lround(opt.delay_ms));
+      int mpc_delay = int(std::lround(opt.mpc_delay_ms));
       bool timing = ImGui::Combo("control rate", &rate, kRates, 3);
       timing |= ImGui::SliderInt("delay [ms]", &delay, 0, 20);
-      if (timing) sim->SetTiming(kRateHz[rate], delay);
+      timing |= ImGui::SliderInt("MPC delay [ms]", &mpc_delay, 0, 30);
+      if (timing) sim->SetTiming(kRateHz[rate], delay, mpc_delay);
     }
 
     // Test.

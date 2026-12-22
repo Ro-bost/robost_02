@@ -29,6 +29,7 @@
 #include <mujoco/mujoco.h>
 
 #include "robost_mpc/convex_mpc.hpp"
+#include "robost_mpc/transmission.hpp"
 
 namespace robost_mpc {
 
@@ -91,8 +92,9 @@ class ActuatorModel {
   // angles `q`. The knee limit depends on the linkage ratio at its angle.
   Vec3 StaticLegLimit(const Vec3& q) const;
 
-  double KneeRatio(double q) const;  // signed d(motor)/d(knee), from the CSV
-  double KneeRatioDerivative(double q) const;
+  double KneeRatio(double q) const { return knee_.Ratio(q); }  // signed d(motor)/d(knee)
+  double KneeRatioDerivative(double q) const { return knee_.RatioDerivative(q); }
+  const KneeLinkage& knee() const { return knee_; }
   const Vec12& limit() const { return limit_; }  // joint torque envelope at the last Apply
   const std::array<ActuatorStats, 12>& stats() const { return stats_; }
   const MotorSpec& motor(int joint) const { return joint % 3 == 0 ? hip_ : rs06_; }
@@ -103,7 +105,7 @@ class ActuatorModel {
   MotorSpec hip_ = MotorSpec::RS02(), rs06_ = MotorSpec::RS06();
   std::array<double, 3> joint_cap_{};
   double strength_;
-  std::vector<double> knee_q_, knee_ratio_;  // ascending q
+  KneeLinkage knee_;
   Vec12 limit_ = Vec12::Zero();
   std::array<ActuatorStats, 12> stats_{};
 };

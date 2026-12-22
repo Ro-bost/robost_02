@@ -19,7 +19,7 @@
 
 #include <Eigen/Dense>
 
-#include "robost_mpc/mujoco_robot.hpp"
+#include "robost_mpc/robot_state.hpp"
 
 namespace robost_mpc {
 
@@ -42,7 +42,7 @@ struct WbicParams {
 
 // A 3-D task x(q): Jacobian over the generalized velocity, and its references.
 struct WbicTask {
-  Eigen::MatrixXd J;               // 3 x nv
+  Mat3xNv J = Mat3xNv::Zero();
   Vec3 Jdot_qd = Vec3::Zero();     // J_dot qvel
   Vec3 err = Vec3::Zero();         // x_des - x (orientation: rotation vector, world)
   Vec3 vel_des = Vec3::Zero(), vel = Vec3::Zero();
@@ -60,7 +60,13 @@ struct WbicOutput {
 
 class Wbic {
  public:
-  explicit Wbic(const WbicParams& params) : params_(params) {}
+  explicit Wbic(const WbicParams& params);
+  ~Wbic();
+  // A copy starts with its own (empty) solver workspace: two objects never share one.
+  Wbic(const Wbic& other);
+  Wbic& operator=(const Wbic& other);
+  Wbic(Wbic&&) noexcept;
+  Wbic& operator=(Wbic&&) noexcept;
 
   // `contact`: feet held on the ground. `f_mpc`: MPC reaction forces (world, on the robot).
   // `tasks`: in priority order.
@@ -74,7 +80,7 @@ class Wbic {
   // One OSQP solver per number of feet on the ground (fixed sparsity each), kept between
   // ticks: the data is updated in place and the previous solution warm-starts the next.
   struct Workspace;
-  mutable std::shared_ptr<Workspace> ws_;
+  mutable std::unique_ptr<Workspace> ws_;
 };
 
 }  // namespace robost_mpc

@@ -39,14 +39,16 @@ struct StateEstimatorParams {
 
 class StateEstimator {
  public:
-  StateEstimator(const StateEstimatorParams& params, double dt);
+  explicit StateEstimator(const StateEstimatorParams& params);
 
-  // Once per tick. `acc_world`: IMU linear acceleration in the world frame (rotated by the
-  // IMU orientation), gravity removed. `foot_rel`: foot minus base origin (world), from the
-  // IMU orientation and the encoders. `foot_rel_vel`: velocity of the foot's contact point
-  // relative to the base. `fz`: estimated normal force per foot. `stance`: the controller's
-  // scheduled stance. The first call starts the filter at `p0` with zero velocity.
-  void Update(const Vec3& acc_world, const FootArray& foot_rel,
+  // Once per control period, with the sensor sample of that period. `dt`: time since the
+  // previous call [s] (the control period: 2 ms at 500 Hz). `acc_world`: IMU linear
+  // acceleration in the world frame (rotated by the IMU orientation), gravity removed.
+  // `foot_rel`: foot minus base origin (world), from the IMU orientation and the encoders.
+  // `foot_rel_vel`: velocity of the foot's contact point relative to the base. `fz`:
+  // estimated normal force per foot. `stance`: the controller's scheduled stance. The first
+  // call starts the filter at `p0` with zero velocity.
+  void Update(double dt, const Vec3& acc_world, const FootArray& foot_rel,
               const FootArray& foot_rel_vel, const std::array<double, kNumLegs>& fz,
               const std::array<bool, kNumLegs>& stance, const Vec3& p0);
 
@@ -60,7 +62,6 @@ class StateEstimator {
   using MatN = Eigen::Matrix<double, kN, kN>;
 
   StateEstimatorParams params_;
-  double dt_;
   bool started_ = false;
   VecN x_ = VecN::Zero();
   MatN P_ = MatN::Identity() * 1e-3;

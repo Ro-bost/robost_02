@@ -6,7 +6,6 @@
 #include <cmath>
 #include <stdexcept>
 #include <string>
-#include <vector>
 
 namespace robost_mpc {
 namespace {
@@ -23,6 +22,9 @@ int RequireId(const mjModel* m, mjtObj type, const std::string& name) {
 }  // namespace
 
 MujocoRobot::MujocoRobot(const mjModel* m, mjData* d) : m_(m), d_(d) {
+  if (m->nv != kNv)
+    throw std::runtime_error("MuJoCo model has nv = " + std::to_string(m->nv) + ", expected " +
+                             std::to_string(kNv) + " (floating base + 12 leg joints)");
   base_body_ = RequireId(m, mjOBJ_BODY, "base");
   const int root = RequireId(m, mjOBJ_JOINT, "root");
   root_qpos_ = m->jnt_qposadr[root];
@@ -78,7 +80,7 @@ bool MujocoRobot::LegAt(int leg, const Vec3& foot_world, Mat3* J, Vec3* q_out) c
     jid[j] = m_->dof_jntid[dof_[leg][j]];
     qadr[j] = m_->jnt_qposadr[jid[j]];
   }
-  std::vector<mjtNum> jacp(3 * m_->nv);
+  mjtNum jacp[3 * kNv];
   Mat3 J3 = Mat3::Identity();
   double err_norm = 0.0;
   for (int it = 0; it < 30; ++it) {
@@ -86,9 +88,8 @@ bool MujocoRobot::LegAt(int leg, const Vec3& foot_world, Mat3* J, Vec3* q_out) c
     mj_comPos(m_, d);
     const Vec3 err = foot_world - Eigen::Map<const Vec3>(d->site_xpos + 3 * site_[leg]);
     err_norm = err.norm();
-    mj_jacSite(m_, d, jacp.data(), nullptr, site_[leg]);
-    Eigen::Map<const Eigen::Matrix<double, 3, Eigen::Dynamic, Eigen::RowMajor>> Jf(jacp.data(), 3,
-                                                                                    m_->nv);
+    mj_jacSite(m_, d, jacp, nullptr, site_[leg]);
+    const Eigen::Map<const Eigen::Matrix<double, 3, kNv, Eigen::RowMajor>> Jf(jacp);
     for (int j = 0; j < 3; ++j) J3.col(j) = Jf.col(dof_[leg][j]);
     if (err_norm < 5e-4) break;
     const Vec3 dq = (J3.transpose() * J3 + 1e-4 * Mat3::Identity()).ldlt().solve(J3.transpose() * err);
@@ -124,14 +125,14 @@ RobotState MujocoRobot::Read() const {
   s.vel_world = Eigen::Map<const Vec3>(d_->qvel + root_dof_);
   s.omega_world = s.R * Eigen::Map<const Vec3>(d_->qvel + root_dof_ + 3);
 
-  std::vector<mjtNum> jacp(3 * m_->nv), jacp_dot(3 * m_->nv);
-  const Eigen::Map<const Eigen::VectorXd> qvel(d_->qvel, m_->nv);
+  using RowJ = Eigen::Matrix<double, 3, kNv, Eigen::RowMajor>;  // MuJoCo's layout
+  mjtNum jacp[3 * kNv], jacp_dot[3 * kNv];
+  const Eigen::Map<const VecNv> qvel(d_->qvel);
   s.qvel = qvel;
   for (int leg = 0; leg < kNumLegs; ++leg) {
     s.foot_world[leg] = Eigen::Map<const Vec3>(d_->site_xpos + 3 * site_[leg]);
-    mj_jacSite(m_, d_, jacp.data(), nullptr, site_[leg]);
-    Eigen::Map<const Eigen::Matrix<double, 3, Eigen::Dynamic, Eigen::RowMajor>> J(jacp.data(), 3,
-                                                                                  m_->nv);
+    mj_jacSite(m_, d_, jacp, nullptr, site_[leg]);
+    const Eigen::Map<const RowJ> J(jacp);
     s.foot_vel_world[leg] = J * qvel;
     for (int j = 0; j < 3; ++j) {
       s.J_leg[leg].col(j) = J.col(dof_[leg][j]);
@@ -141,11 +142,9 @@ RobotState MujocoRobot::Read() const {
       s.q_joint(3 * leg + j) = d_->qpos[m_->jnt_qposadr[m_->dof_jntid[dof_[leg][j]]]];
     }
     s.J_foot[leg] = J;
-    mj_jacDot(m_, d_, jacp_dot.data(), nullptr, d_->site_xpos + 3 * site_[leg],
+    mj_jacDot(m_, d_, jacp_dot, nullptr, d_->site_xpos + 3 * site_[leg],
               m_->site_bodyid[site_[leg]]);
-    s.foot_acc_bias[leg] =
-        Eigen::Map<const Eigen::Matrix<double, 3, Eigen::Dynamic, Eigen::RowMajor>>(
-            jacp_dot.data(), 3, m_->nv) * qvel;
+    s.foot_acc_bias[leg] = Eigen::Map<const RowJ>(jacp_dot) * qvel;
   }
 
   // Normal force of the foot body against any static geom (terrain).
@@ -164,12 +163,10 @@ RobotState MujocoRobot::Read() const {
 
   s.foot_force_true = s.foot_force;
 
-  // Full dynamics extraction
-  s.A.resize(m_->nv, m_->nv);
+  // Full dynamics extraction (mj_fullM writes row-major; the mass matrix is symmetric).
   mj_fullM(m_, d_, s.A.data());
-  s.b = Eigen::Map<const Eigen::VectorXd>(d_->qfrc_bias, m_->nv);
-  s.tau_other = Eigen::Map<const Eigen::VectorXd>(d_->qfrc_passive, m_->nv) +
-                Eigen::Map<const Eigen::VectorXd>(d_->qfrc_applied, m_->nv);
+  s.b = Eigen::Map<const VecNv>(d_->qfrc_bias);
+  s.tau_other = Eigen::Map<const VecNv>(d_->qfrc_passive) + Eigen::Map<const VecNv>(d_->qfrc_applied);
   for (int leg = 0; leg < kNumLegs; ++leg)
     for (int i = 0; i < 3; ++i)
       for (int j = 0; j < 3; ++j) s.M_leg[leg](i, j) = s.A(dof_[leg][i], dof_[leg][j]);

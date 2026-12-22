@@ -2,8 +2,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <fstream>
-#include <sstream>
 #include <stdexcept>
 
 namespace robost_mpc {
@@ -14,15 +12,6 @@ constexpr double kRpm = 2.0 * M_PI / 60.0;
 std::vector<std::pair<double, double>> FromRpm(std::vector<std::pair<double, double>> pts) {
   for (auto& p : pts) p.first *= kRpm;
   return pts;
-}
-
-// Piecewise-linear interpolation, clamped at both ends. xs ascending.
-double Interp(const std::vector<double>& xs, const std::vector<double>& ys, double x) {
-  if (x <= xs.front()) return ys.front();
-  if (x >= xs.back()) return ys.back();
-  const size_t i = std::upper_bound(xs.begin(), xs.end(), x) - xs.begin();
-  const double t = (x - xs[i - 1]) / (xs[i] - xs[i - 1]);
-  return ys[i - 1] + t * (ys[i] - ys[i - 1]);
 }
 
 }  // namespace
@@ -58,31 +47,12 @@ double MotorSpec::MaxTorque(double speed) const {
 ActuatorModel::ActuatorModel(mjModel* m, const std::array<int, 12>& dof,
                              const std::array<int, 12>& act, const std::string& knee_csv,
                              JointCaps caps, double strength_scale, bool hip_rs06)
-    : m_(m), dof_(dof), act_(act), strength_(strength_scale) {
+    : m_(m), dof_(dof), act_(act), strength_(strength_scale), knee_(knee_csv) {
   if (hip_rs06) hip_ = MotorSpec::RS06();
   for (int j = 0; j < 12; ++j) qpos_[j] = m->jnt_qposadr[m->dof_jntid[dof[j]]];
   joint_cap_ = caps == JointCaps::kUrdf ? std::array<double, 3>{17.0, 23.0, 30.0}
                                         : std::array<double, 3>{hip_.peak_torque,
                                                                 rs06_.peak_torque, 30.0};
-
-  std::ifstream in(knee_csv);
-  if (!in) throw std::runtime_error("cannot open knee linkage table " + knee_csv);
-  std::string line;
-  std::getline(in, line);  // header: phi_deg,q_calf_rad,motor_rel_rad,ratio,...
-  while (std::getline(in, line)) {
-    std::stringstream ss(line);
-    std::string cell;
-    std::vector<double> v;
-    while (std::getline(ss, cell, ',')) v.push_back(std::stod(cell));
-    if (v.size() < 4) continue;
-    knee_q_.push_back(v[1]);
-    knee_ratio_.push_back(v[3]);
-  }
-  if (knee_q_.size() < 2) throw std::runtime_error("empty knee linkage table " + knee_csv);
-  if (knee_q_.front() > knee_q_.back()) {
-    std::reverse(knee_q_.begin(), knee_q_.end());
-    std::reverse(knee_ratio_.begin(), knee_ratio_.end());
-  }
 
   for (int j = 0; j < 12; ++j) {
     const double cap = joint_cap_[j % 3] * strength_;
@@ -103,13 +73,6 @@ Vec3 ActuatorModel::StaticLegLimit(const Vec3& q) const {
   return Vec3(std::min(joint_cap_[0] * strength_, hip_.peak_torque * strength_),
               std::min(joint_cap_[1] * strength_, rs06_.peak_torque * strength_),
               std::min(joint_cap_[2] * strength_, r * rs06_.peak_torque * strength_));
-}
-
-double ActuatorModel::KneeRatio(double q) const { return Interp(knee_q_, knee_ratio_, q); }
-
-double ActuatorModel::KneeRatioDerivative(double q) const {
-  constexpr double h = 1e-3;
-  return (KneeRatio(q + h) - KneeRatio(q - h)) / (2.0 * h);
 }
 
 void ActuatorModel::PreStep(mjData* d) {

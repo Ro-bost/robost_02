@@ -4,10 +4,9 @@
 
 namespace robost_mpc {
 
-StateEstimator::StateEstimator(const StateEstimatorParams& params, double dt)
-    : params_(params), dt_(dt) {}
+StateEstimator::StateEstimator(const StateEstimatorParams& params) : params_(params) {}
 
-void StateEstimator::Update(const Vec3& acc_world, const FootArray& foot_rel,
+void StateEstimator::Update(double dt, const Vec3& acc_world, const FootArray& foot_rel,
                             const FootArray& foot_rel_vel,
                             const std::array<double, kNumLegs>& fz,
                             const std::array<bool, kNumLegs>& stance, const Vec3& p0) {
@@ -22,21 +21,21 @@ void StateEstimator::Update(const Vec3& acc_world, const FootArray& foot_rel,
   std::array<double, kNumLegs> trust{};
   for (int leg = 0; leg < kNumLegs; ++leg) {
     const bool down = stance[leg] && fz[leg] >= params_.contact_force;
-    contact_time_[leg] = down ? contact_time_[leg] + dt_ : 0.0;
+    contact_time_[leg] = down ? contact_time_[leg] + dt : 0.0;
     trust[leg] = std::clamp(contact_time_[leg] / params_.trust_ramp, 0.0, 1.0);
   }
 
   // Predict.
   MatN A = MatN::Identity();
-  A.block<3, 3>(0, 3) = dt_ * Mat3::Identity();
+  A.block<3, 3>(0, 3) = dt * Mat3::Identity();
   x_ = A * x_;
-  x_.segment<3>(3) += acc_world * dt_;
+  x_.segment<3>(3) += acc_world * dt;
   MatN Q = MatN::Zero();
-  Q.block<3, 3>(0, 0) = Mat3::Identity() * params_.q_pos * dt_ / 20.0;
-  Q.block<3, 3>(3, 3) = Mat3::Identity() * params_.q_vel * dt_ * 9.8 / 20.0;
+  Q.block<3, 3>(0, 0) = Mat3::Identity() * params_.q_pos * dt / 20.0;
+  Q.block<3, 3>(3, 3) = Mat3::Identity() * params_.q_vel * dt * 9.8 / 20.0;
   for (int leg = 0; leg < kNumLegs; ++leg) {
     const double k = 1.0 + (1.0 - trust[leg]) * params_.untrusted;
-    Q.block<3, 3>(6 + 3 * leg, 6 + 3 * leg) = Mat3::Identity() * params_.q_foot * dt_ * k;
+    Q.block<3, 3>(6 + 3 * leg, 6 + 3 * leg) = Mat3::Identity() * params_.q_foot * dt * k;
   }
   P_ = A * P_ * A.transpose() + Q;
 

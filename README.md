@@ -241,6 +241,26 @@ src/robost/mpc/build/rs06_mpc --headless --pad-script src/robost/mpc/scenarios/p
 - **Pushes.** `--push t,fx,fy,seconds` pushes the base in the heading frame, in newtons. The option can be repeated.
 - **Code for the robot.** The teleop logic (`teleop.hpp`), the posture moves (`posture.hpp`) and the auto stand (`LocomotionController::SetWalkGait`) do not depend on GLFW or the simulator, so the robot computer can reuse them.
 
+**Rates, delays and profiling.** Physics runs at 1 kHz. The controller runs at the robot's frame rate, and its frames reach the motors late, as on the robot (Orin → SPI → STM32 → CAN → motors):
+
+```bash
+src/robost/mpc/build/rs06_mpc --headless --no-teleop --gait trot --vx 0.5 --control-hz 500 --delay-ms 2 --mpc-delay-ms 5 --profile
+src/robost/mpc/build/mpc_checks      # or: ctest --test-dir src/robost/mpc/build
+```
+
+- **`--control-hz`** sets the host frame rate. The state and contact estimators run once per frame and use the frame period as their time step.
+- **`--delay-ms`** sets the transport delay of each frame.
+- **`--mpc-delay-ms`** sets the MPC computing time: a solve's forces take over this long after the state they started from. The viewer has a slider for it. In simulation (500 Hz, 2 ms) trot and walk hold up to 15 ms. Side pushes are more sensitive: with 5 ms, 10 of 18 forces between 150 and 320 N hold, against 16 of 18 with 0 ms.
+- **Motor frames.**
+  - Every frame carries torque feedforward and PD. The motors evaluate the PD every 1 ms from their own encoder.
+  - The foot PD of swing legs, and of stance legs still reaching for the ground, runs in the motors.
+  - `transmission.hpp` turns each frame into the motor's own frame, as the robot computer will do. For the knee: the position goes through the four-bar table, the gains are divided by r² and the torque by r, all clipped to the RobStride MIT ranges. The knee motor then runs its PD on the motor angle.
+- **`--profile`** prints the controller's `Update` time (mean, p99, max), the MPC split into matrix building and OSQP with the iteration count, and the heap allocations per call. After warm-up there are none. Desktop i7 numbers for trot at 500 Hz: `Update` 2 µs without a solve; with a solve, 1.6 ms (0.14 ms building plus 1.5 ms OSQP, 32 iterations on average). Run the same command on the Orin to size the MPC thread.
+- **`mpc_checks`** compares:
+  - the closed-form MPC discretization with the matrix exponential
+  - the estimators at 1 kHz with 500 Hz
+  - the motor-side PD with the joint-side PD
+
 ## Training
 
 PPO settings are in `config/rs06_training.json`. Adapt the current checkpoint on mixed terrain:

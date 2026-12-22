@@ -72,13 +72,22 @@ add_library(robost_mpc_core
   src/wbic.cpp
   src/locomotion_controller.cpp
   src/posture.cpp
-  src/teleop.cpp)
+  src/teleop.cpp
+  src/transmission.cpp)
 target_include_directories(robost_mpc_core PUBLIC include)
 target_link_libraries(robost_mpc_core PUBLIC Eigen3::Eigen mujoco::mujoco ${OSQP_TARGET})
 target_compile_options(robost_mpc_core PRIVATE -Wall -Wextra)
 
 # --- Simulation executable --------------------------------------------------------
-add_executable(rs06_mpc src/main.cpp)
+add_executable(rs06_mpc src/main.cpp src/alloc_counter.cpp)
+# Numerical checks (tests/mpc_checks.cpp): `make mpc_checks && ./mpc_checks`, or ctest.
+add_executable(mpc_checks tests/mpc_checks.cpp)
+target_link_libraries(mpc_checks PRIVATE robost_mpc_core)
+target_compile_definitions(mpc_checks PRIVATE
+  ROBOST_KNEE_CSV="${CMAKE_CURRENT_SOURCE_DIR}/../../../assets/robost_hw/knee_linkage.csv")
+set_target_properties(mpc_checks PROPERTIES BUILD_RPATH "${MUJOCO_DIR}")
+enable_testing()
+add_test(NAME mpc_checks COMMAND mpc_checks)
 target_link_libraries(rs06_mpc PRIVATE robost_mpc_core)
 set_target_properties(rs06_mpc PROPERTIES BUILD_RPATH "${MUJOCO_DIR}")
 

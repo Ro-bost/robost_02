@@ -67,23 +67,33 @@ struct MpcSolution {
   int status = 0;            // OSQP status_val
   int iterations = 0;
   double solve_ms = 0.0;     // matrix build + QP time
+  double build_ms = 0.0;     // of which the matrix build (prediction, cost, constraints)
   Vec12 forces = Vec12::Zero();  // first input u[0], applied until next solve
 };
 
 class ConvexMpc {
  public:
-  explicit ConvexMpc(const MpcParams& params) : params_(params) {}
+  explicit ConvexMpc(const MpcParams& params);
+  ~ConvexMpc();
+  // A copy starts with its own (empty) solver workspace: two objects never share one, so
+  // each may be solved from its own thread.
+  ConvexMpc(const ConvexMpc& other);
+  ConvexMpc& operator=(const ConvexMpc& other);
+  ConvexMpc(ConvexMpc&&) noexcept;
+  ConvexMpc& operator=(ConvexMpc&&) noexcept;
 
+  // After the first solve (and while the horizon stays the same) it allocates nothing: the
+  // matrices live in the workspace.
   MpcSolution Solve(const MpcProblem& problem) const;
 
   // Continuous dynamics x_dot = A_c x + B_c u (Eq. 17, small roll/pitch).
   static Mat13 ContinuousA(double yaw);
   Mat13x12 ContinuousB(double yaw, const FootArray& r_foot) const;
 
-  // Exact zero-order-hold discretization of [A_c, B_c] (Eq. 25).
-  void Discretize(const Mat13& Ac, const Mat13x12& Bc, Mat13* Ad, Mat13x12* Bd) const;
-  // The same in two parts: exp([[Ac I]; [0 0]] dt) = [[Ad G]; [0 I]] does not depend on B,
-  // and Bd = G Bc for any Bc. One matrix exponential per solve instead of one per step.
+  // Exact zero-order hold (Eq. 25) in two parts: exp([[Ac I]; [0 0]] dt) = [[Ad G]; [0 I]]
+  // does not depend on B, and Bd = G Bc for any Bc. For the Ac of ContinuousA, Ac^3 = 0
+  // (Theta <- omega, p <- p_dot <- g), so both series end after three terms:
+  //   Ad = I + Ac dt + Ac^2 dt^2 / 2,   G = I dt + Ac dt^2 / 2 + Ac^2 dt^3 / 6.
   void DiscretizeA(const Mat13& Ac, Mat13* Ad, Mat13* G) const;
 
   const MpcParams& params() const { return params_; }
@@ -92,9 +102,9 @@ class ConvexMpc {
  private:
   MpcParams params_;
   // OSQP solver kept between solves (same sparsity every time): the data is updated in
-  // place and the previous solution warm-starts the next solve.
+  // place and the previous solution warm-starts the next solve. Also holds the matrices.
   struct Workspace;
-  mutable std::shared_ptr<Workspace> ws_;
+  mutable std::unique_ptr<Workspace> ws_;
 };
 
 Mat3 RotZ(double yaw);

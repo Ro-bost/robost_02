@@ -1,48 +1,18 @@
-// Thin MuJoCo adapter for the RS06 scene exported by export_scene.py.
-//
-// Leg order everywhere: FR, FL, RR, RL (same as robost.simulation.hardware).
+// Thin MuJoCo adapter for the RS06 scene exported by export_scene.py: fills RobotState
+// (robot_state.hpp) from the simulator.
 #pragma once
 
 #include <array>
 
 #include <mujoco/mujoco.h>
 
-#include "robost_mpc/convex_mpc.hpp"
+#include "robost_mpc/robot_state.hpp"
 
 namespace robost_mpc {
 
-struct RobotState {
-  Vec3 rpy;            // roll, pitch, yaw (ZYX)
-  Mat3 R;              // body -> world
-  Vec3 com;            // whole-robot CoM, world
-  Vec3 pos;            // base origin, world
-  Vec3 omega_world;    // base angular velocity, world
-  Vec3 vel_world;      // base linear velocity, world
-  FootArray foot_world;
-  FootArray foot_vel_world;
-  // Normal force on each foot [N]. Read() fills it from the simulator's contact data; with a
-  // contact estimator the controller gets the estimated value instead (foot_force_true keeps
-  // the simulator value for comparison only).
-  std::array<double, kNumLegs> foot_force{};
-  std::array<double, kNumLegs> foot_force_true{};
-  std::array<Mat3, kNumLegs> J_leg;   // d foot_world / d q_leg  (world frame)
-  std::array<Vec3, kNumLegs> leg_bias;  // gravity + Coriolis torques of leg joints
-  std::array<Mat3, kNumLegs> M_leg;     // leg-joint block of the mass matrix (incl. rotor armature)
-  std::array<Vec3, kNumLegs> qd_leg;    // leg joint velocities (hip, thigh, calf)
-  Vec12 q_joint = Vec12::Zero();        // leg joint angles, controller order
-  
-  // Full dynamics terms for WBIC (nv = 18): A qdd + b = tau + tau_other + J^T f
-  Eigen::MatrixXd A;            // Mass matrix (18x18), incl. rotor armature
-  Eigen::VectorXd b;            // Coriolis + gravity (18x1)
-  Eigen::VectorXd tau_other;    // joint damping/friction + the knee's reflected-inertia term
-  Eigen::VectorXd qvel;         // generalized velocity (base: world linear, body angular)
-  std::array<Eigen::MatrixXd, kNumLegs> J_foot; // Full Jacobians for each foot (3x18)
-  FootArray foot_acc_bias;      // J_foot_dot qvel (world)
-  std::array<int, 12> dof{};    // generalized-velocity index of each leg joint, controller order
-};
-
 class MujocoRobot {
  public:
+  // Throws unless the model has kNv generalized velocities (floating base + 12 joints).
   MujocoRobot(const mjModel* m, mjData* d);
 
   // Valid after mj_step1 / mj_forward.

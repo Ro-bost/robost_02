@@ -75,6 +75,8 @@ Options ParseArgs(int argc, char** argv) {
     else if (a == "--crouch-deg") o.crouch_deg = std::atof(next());
     else if (a == "--control-hz") o.control_hz = std::atof(next());
     else if (a == "--delay-ms") o.delay_ms = std::atof(next());
+    else if (a == "--mpc-delay-ms") o.mpc_delay_ms = std::atof(next());
+    else if (a == "--profile") o.profile = true;
     else throw std::runtime_error("unknown argument " + a);
   }
   const std::vector<std::string> valid_gaits = {
@@ -114,6 +116,7 @@ int RunHeadless(Simulation& sim, double duration) {
       sim.PrintActuatorSummary();
       sim.PrintTrackingSummary();
       sim.PrintCommandSummary(true);
+      sim.PrintProfile();
       return 1;
     }
     if (sim.tick() % 500 == 0) sim.Print();
@@ -129,6 +132,7 @@ int RunHeadless(Simulation& sim, double duration) {
   sim.PrintActuatorSummary();
   sim.PrintTrackingSummary();
   sim.PrintCommandSummary(false);
+  sim.PrintProfile();
   return 0;
 }
 

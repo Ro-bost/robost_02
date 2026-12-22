@@ -27,6 +27,8 @@
 #include "robost_mpc/posture.hpp"
 #include "robost_mpc/state_estimator.hpp"
 #include "robost_mpc/teleop.hpp"
+#include "robost_mpc/transmission.hpp"
+#include "alloc_counter.hpp"
 
 namespace robost_mpc {
 
@@ -81,6 +83,9 @@ struct Options {
   // (tau_ff + kp (q_des - q) + kd (qd_des - qd)) on every physics tick from the latest state.
   double control_hz = 1000.0;
   double delay_ms = 0.0;
+  double mpc_delay_ms = 0.0;  // MPC computing time: its forces take over this much later
+  // Time every walking-controller call and count its heap allocations (headless summary).
+  bool profile = false;
 };
 
 inline Gait ResolveGait(const std::string& name) {
@@ -180,7 +185,7 @@ class Simulation {
     // sideways). Set here so the scene shared with RL keeps its own setting.
     m_->opt.cone = mjCONE_ELLIPTIC;
     ctrl_every_ = std::max(1, int(std::lround(1.0 / (opt.control_hz * m_->opt.timestep))));
-    pending_.assign(size_t(std::lround(opt.delay_ms * 1e-3 / m_->opt.timestep)), JointCommand());
+    pending_.assign(size_t(std::lround(opt.delay_ms * 1e-3 / m_->opt.timestep)), MotorCommand{});
     d_ = mj_makeData(m_);
     const int key = mj_name2id(m_, mjOBJ_KEY, "stand");
     if (key >= 0) mj_resetDataKeyframe(m_, d_, key);
@@ -195,14 +200,19 @@ class Simulation {
     actuators_ = std::make_unique<ActuatorModel>(
         m_, dof, act, opt.knee_csv, opt.motor_caps ? JointCaps::kMotor : JointCaps::kUrdf,
         opt.torque_scale, opt.hip_motor == "rs06");
+    // Joint-side frames -> the motors' own frames (knee through its linkage), as the robot
+    // sends them; the motors run their PD on the motor angle.
+    transmission_ = std::make_unique<Transmission>(
+        actuators_->knee(), opt.hip_motor == "rs06" ? MitRange::RS06() : MitRange::RS02(),
+        MitRange::RS06(), MitRange::RS06());
 
     // Both estimators always run (so either can be switched on live); the flags choose what
     // the controller gets.
     {
       SensorNoise noise;
       noise.scale = opt.noise_scale;
-      Eigen::VectorXd damping = Eigen::Map<const Eigen::VectorXd>(m_->dof_damping, m_->nv);
-      estimator_ = std::make_unique<ContactEstimator>(dof, damping, 0.001, noise);
+      const VecNv damping = Eigen::Map<const VecNv>(m_->dof_damping);
+      estimator_ = std::make_unique<ContactEstimator>(dof, damping, noise);
     }
     use_contact_est_ = !opt.true_contact;
     use_state_est_ = !opt.true_state;
@@ -222,6 +232,7 @@ class Simulation {
     cfg.use_wbic = opt.wbic;
     // A frame computed at tick k acts on ticks k + delay .. k + delay + ctrl_every_ - 1.
     cfg.motor_lead = opt.delay_ms * 1e-3 + 0.5 * (ctrl_every_ - 1) * m_->opt.timestep;
+    cfg.mpc_delay = opt.mpc_delay_ms * 1e-3;
     cfg.knee_ratio = [this](double q) { return actuators_->KneeRatio(q); };
     cfg.wbic.kp_body_ori = cfg.wbic.kp_body_pos = cfg.wbic.kp_foot = opt.wbic_task_kp;
     cfg.wbic.kd_body_ori = cfg.wbic.kd_body_pos = cfg.wbic.kd_foot = opt.wbic_task_kd;
@@ -252,7 +263,7 @@ class Simulation {
           foot_radius_ = m_->geom_size[3 * g];
       StateEstimatorParams sp;
       for (int leg = 0; leg < kNumLegs; ++leg) sp.ground_z += stand.foot_world[leg].z() / kNumLegs;
-      state_est_ = std::make_unique<StateEstimator>(sp, m_->opt.timestep);
+      state_est_ = std::make_unique<StateEstimator>(sp);
       sp_ = sp;
     }
     controller_->SetCommand({0, 0, 0});
@@ -422,7 +433,7 @@ class Simulation {
   // state estimator's (IMU acceleration + leg kinematics + estimated contact). Orientation,
   // angular velocity and joint state are sensor values; the CoM, foot positions and foot
   // velocities shift with the estimated body (they follow from it and the encoders).
-  RobotState Sensed(const RobotState& s) {
+  RobotState Sensed(const RobotState& s, double dt) {
     // The foot is a ball on the calf: in stance it rolls, so its center (the foot site)
     // moves at w_calf x (0, 0, r). The contact point below it is what stands still.
     FootArray rel, rel_vel;
@@ -435,7 +446,7 @@ class Simulation {
                      w_foot.cross(Vec3(0.0, 0.0, -foot_radius_));
     }
     const Vec3 acc(d_->qacc[0], d_->qacc[1], d_->qacc[2]);  // IMU, world frame, last step
-    state_est_->Update(acc, rel, rel_vel, s.foot_force, controller_->stance(), s.pos);
+    state_est_->Update(dt, acc, rel, rel_vel, s.foot_force, controller_->stance(), s.pos);
     if (!use_state_est_) return s;
     RobotState e = s;
     const Vec3 dp = state_est_->pos() - s.pos, dv = state_est_->vel() - s.vel_world;
@@ -512,39 +523,42 @@ class Simulation {
     actuators_->PreStep(d_);  // knee reflected inertia at the current angle
     mj_step1(m_, d_);
     RobotState s = robot_->Read();
-    {
-      const int nv = m_->nv;
-      const auto fz = estimator_->Update(s, Eigen::Map<const Eigen::VectorXd>(d_->qvel, nv),
-                                         Eigen::Map<const Eigen::VectorXd>(d_->qacc, nv),
-                                         Eigen::Map<const Eigen::VectorXd>(d_->qfrc_applied, nv),
-                                         tau_applied_);
-      est_fz_ = fz;
+    // Sensing and control run once per control period (--control-hz), as on the robot, which
+    // gets one sensor frame per period: the estimators see that period's sample and take the
+    // period as their time step. Between control ticks the controller's view is the last one.
+    const bool control_tick = tick_ % ctrl_every_ == 0;
+    const double dt_ctrl = ctrl_every_ * m_->opt.timestep;
+    if (control_tick) {
+      est_fz_ = estimator_->Update(dt_ctrl, s, Eigen::Map<const VecNv>(d_->qvel),
+                                   Eigen::Map<const VecNv>(d_->qacc),
+                                   Eigen::Map<const VecNv>(d_->qfrc_applied), tau_applied_);
       if (use_contact_est_)
         for (int leg = 0; leg < kNumLegs; ++leg) {
-          const bool truth = s.foot_force_true[leg] >= 8.0, est = fz[leg] >= 8.0;
+          const bool truth = s.foot_force_true[leg] >= 8.0, est = est_fz_[leg] >= 8.0;
           ++confusion_[2 * truth + est];
-          s.foot_force[leg] = fz[leg];
         }
     }
+    if (use_contact_est_) s.foot_force = est_fz_;
     // The controller's view; `s` stays the ground truth. Posture moves and the damped mode
     // use only the IMU orientation and the encoders (the body state estimator starts anew
     // when walking begins).
-    const RobotState sc = phase_ == Phase::kWalk ? Sensed(s) : s;
-    last_sensed_ = sc;
+    if (control_tick) last_sensed_ = phase_ == Phase::kWalk ? Sensed(s, dt_ctrl) : s;
+    const RobotState& sc = last_sensed_;
     // --control-hz / --delay-ms: the controller runs at its own rate, its frames arrive
     // late; the motors run each frame's PD from the current joint state.
-    if (tick_ % ctrl_every_ == 0) {
-      const double dt_ctrl = ctrl_every_ * m_->opt.timestep;
+    if (control_tick) {
       if (phase_ == Phase::kDamp) held_ = posture_->Damp();
       else if (phase_ == Phase::kPosture || ctrl_tick < 0) held_ = posture_->Update(dt_ctrl, sc);
+      else if (opt_.profile) held_ = ProfiledUpdate(ctrl_tick, sc);
       else held_ = controller_->Update(ctrl_tick, sc);
+      held_motor_ = transmission_->ToMotor(held_, sc.q_joint);
     }
-    pending_.push_back(held_);
-    const JointCommand frame = pending_.front();
+    pending_.push_back(held_motor_);
+    const MotorCommand frame = pending_.front();
     pending_.pop_front();
     Vec12 q_now, qd_now;
     JointState(&q_now, &qd_now);
-    const Vec12 tau_cmd = frame.Torque(q_now, qd_now);
+    const Vec12 tau_cmd = transmission_->JointTorque(frame, q_now, qd_now);
     if (!teleop_ && ctrl_tick > kStandTicks + 1000) Track(s);
     if (phase_ == Phase::kWalk) {
       TrackKneeFold(s);
@@ -589,6 +603,69 @@ class Simulation {
     const bool upright = std::abs(s.rpy.x()) < 0.8 && std::abs(s.rpy.y()) < 0.9;
     if (phase_ != Phase::kWalk) return upright;  // lying or moving between postures
     return s.com.z() > 0.10 && upright;
+  }
+
+  // --profile: one controller call, timed, with the heap allocations made inside it. The
+  // first second of each walking controller is left out (solver setup, first allocations).
+  JointCommand ProfiledUpdate(long ctrl_tick, const RobotState& sc) {
+    const long solves = controller_->mpc_solves();
+    const unsigned long allocs0 = AllocCount();
+    const auto t0 = std::chrono::steady_clock::now();
+    JointCommand out = controller_->Update(ctrl_tick, sc);
+    const double us =
+        std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
+    const unsigned long allocs = AllocCount() - allocs0;
+    if (ctrl_tick < 1000) return out;
+    const bool solved = controller_->mpc_solves() != solves;
+    Profile::Calls& c = solved ? prof_.solve : prof_.plain;
+    c.us.push_back(us);
+    c.allocs += allocs;
+    c.alloc_max = std::max(c.alloc_max, allocs);
+    if (solved) {
+      const MpcSolution& sol = controller_->last_solution();
+      prof_.build_ms.push_back(sol.build_ms);
+      prof_.qp_ms.push_back(sol.solve_ms - sol.build_ms);
+      prof_.iters.push_back(sol.iterations);
+    }
+    return out;
+  }
+
+  void PrintProfile() const {
+    if (!opt_.profile) return;
+    auto stats = [](std::vector<double> v, double* mean, double* p99, double* max) {
+      *mean = *p99 = *max = 0.0;
+      if (v.empty()) return;
+      std::sort(v.begin(), v.end());
+      double sum = 0.0;
+      for (double x : v) sum += x;
+      *mean = sum / v.size();
+      *p99 = v[std::min(v.size() - 1, size_t(0.99 * v.size()))];
+      *max = v.back();
+    };
+    std::printf("profile (walking controller, after its first second; control %.0f Hz):\n",
+                opt_.control_hz);
+    for (int k = 0; k < 2; ++k) {
+      const Profile::Calls& c = k == 0 ? prof_.plain : prof_.solve;
+      double mean, p99, max;
+      stats(c.us, &mean, &p99, &max);
+      std::printf("  Update %-18s %6zu calls: mean %7.1f us, p99 %7.1f us, max %7.1f us | heap "
+                  "allocations per call: mean %.2f, max %lu\n",
+                  k == 0 ? "without MPC solve" : "with MPC solve", c.us.size(), mean, p99, max,
+                  c.us.empty() ? 0.0 : double(c.allocs) / c.us.size(), c.alloc_max);
+    }
+    double b_mean, b_p99, b_max, q_mean, q_p99, q_max;
+    stats(prof_.build_ms, &b_mean, &b_p99, &b_max);
+    stats(prof_.qp_ms, &q_mean, &q_p99, &q_max);
+    double it_sum = 0.0;
+    int it_max = 0;
+    for (int it : prof_.iters) {
+      it_sum += it;
+      it_max = std::max(it_max, it);
+    }
+    std::printf("  MPC solve: build mean %.3f ms (p99 %.3f) + OSQP mean %.3f ms (p99 %.3f, max "
+                "%.3f) | iterations mean %.1f, max %d\n",
+                b_mean, b_p99, q_mean, q_p99, q_max,
+                prof_.iters.empty() ? 0.0 : it_sum / prof_.iters.size(), it_max);
   }
 
   // Each time the robot comes to stand on four feet: 0.5 s later, how square it stands
@@ -679,7 +756,7 @@ class Simulation {
     StateEstimatorParams sp = sp_;
     sp.ground_z = 0.0;
     for (int leg = 0; leg < kNumLegs; ++leg) sp.ground_z += s.foot_world[leg].z() / kNumLegs;
-    state_est_ = std::make_unique<StateEstimator>(sp, m_->opt.timestep);
+    state_est_ = std::make_unique<StateEstimator>(sp);
     walk_tick0_ = tick_;
     was_standing_ = false;  // the walking gait runs until auto stand: not a push
     phase_ = Phase::kWalk;
@@ -924,9 +1001,12 @@ class Simulation {
   void PrintTrackingSummary() const {
     if (trk_.n == 0) return;
     const double n = double(trk_.n), vx = trk_.vx / n, z = trk_.z / n;
-    std::printf("timing: control %.0f Hz, delay %.1f ms | vx mean %.3f (cmd %.2f) std %.3f m/s | "
+    char mpc_delay[32] = "";
+    if (opt_.mpc_delay_ms > 0.0)
+      std::snprintf(mpc_delay, sizeof mpc_delay, ", MPC delay %.1f ms", opt_.mpc_delay_ms);
+    std::printf("timing: control %.0f Hz, delay %.1f ms%s | vx mean %.3f (cmd %.2f) std %.3f m/s | "
                 "roll rms %.2f pitch rms %.2f deg | height %.3f std %.4f m | |tau| peak %.1f N m\n",
-                opt_.control_hz, opt_.delay_ms,
+                opt_.control_hz, opt_.delay_ms, mpc_delay,
                 vx, opt_.cmd.vx,
                 std::sqrt(std::max(0.0, trk_.vx_sq / n - vx * vx)),
                 std::sqrt(trk_.roll_sq / n) * 180 / M_PI, std::sqrt(trk_.pitch_sq / n) * 180 / M_PI,
@@ -950,13 +1030,16 @@ class Simulation {
   const Teleop* teleop() const { return teleop_.get(); }
   const Teleop::Output& teleop_output() const { return tel_; }
   double pad_script_end() const { return pad_script_.last_time(); }
-  void SetTiming(double control_hz, double delay_ms) {
+  void SetTiming(double control_hz, double delay_ms, double mpc_delay_ms) {
     opt_.control_hz = control_hz;
     opt_.delay_ms = delay_ms;
+    opt_.mpc_delay_ms = mpc_delay_ms;
+    controller_->SetMpcDelay(mpc_delay_ms * 1e-3);
     ctrl_every_ = std::max(1, int(std::lround(1.0 / (control_hz * m_->opt.timestep))));
     const size_t n = size_t(std::lround(delay_ms * 1e-3 / m_->opt.timestep));
     while (pending_.size() > n) pending_.pop_front();
-    while (pending_.size() < n) pending_.push_front(pending_.empty() ? held_ : pending_.front());
+    while (pending_.size() < n)
+      pending_.push_front(pending_.empty() ? held_motor_ : pending_.front());
     controller_->SetMotorLead(delay_ms * 1e-3 + 0.5 * (ctrl_every_ - 1) * m_->opt.timestep);
   }
   void SetUseContactEstimator(bool on) { use_contact_est_ = on; opt_.true_contact = !on; }
@@ -1059,8 +1142,18 @@ class Simulation {
   } est_;
   Vec12 tau_applied_ = Vec12::Zero();
   int ctrl_every_ = 1;           // physics ticks per controller call (--control-hz)
-  JointCommand held_;               // last controller frames (zero-order hold)
-  std::deque<JointCommand> pending_;  // frames on their way to the motors (--delay-ms)
+  struct Profile {               // --profile
+    struct Calls {
+      std::vector<double> us;    // wall time per call
+      unsigned long allocs = 0, alloc_max = 0;
+    } plain, solve;              // Update without / with an MPC solve
+    std::vector<double> build_ms, qp_ms;
+    std::vector<int> iters;
+  } prof_;
+  JointCommand held_;               // last controller frames, joint side (zero-order hold)
+  MotorCommand held_motor_;         // the same as the motors get them
+  std::deque<MotorCommand> pending_;  // frames on their way to the motors (--delay-ms)
+  std::unique_ptr<Transmission> transmission_;
   struct {
     long n = 0;
     double vx = 0, vx_sq = 0, roll_sq = 0, pitch_sq = 0, z = 0, z_sq = 0, tau_peak = 0;

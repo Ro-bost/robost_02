@@ -21,6 +21,7 @@ LocomotionController::LocomotionController(const ControllerConfig& cfg, const Ro
   z_des_ = initial.com.z();
   yaw_des_ = initial.rpy.z();
   xy_des_ = initial.com.head<2>();
+  tasks_.reserve(2 + kNumLegs);  // body orientation, body position, swing feet
 }
 
 void LocomotionController::SetGait(const Gait& gait, long tick) {
@@ -99,9 +100,30 @@ void LocomotionController::GainCap(const Vec3& q_leg, Vec3* kp_max, Vec3* kd_max
   *kd_max = kMitKdMax.cwiseProduct(r2);
 }
 
+void LocomotionController::PdToMotors(int leg, const Mat3& J, const Vec3& kp, const Vec3& kd,
+                                      const Vec3& pos_err, const Vec3& vel_ref,
+                                      const RobotState& s, Vec3* tau_leg,
+                                      JointCommand* motor) const {
+  Vec3 kp_j = (J.transpose() * kp.asDiagonal() * J).diagonal();
+  Vec3 kd_j = (J.transpose() * kd.asDiagonal() * J).diagonal();
+  Vec3 kp_max, kd_max;
+  const Vec3 q_leg = s.q_joint.segment<3>(3 * leg);
+  GainCap(q_leg, &kp_max, &kd_max);
+  kp_j = kp_j.cwiseMin(kp_max);
+  kd_j = kd_j.cwiseMin(kd_max);
+  const Mat3 J_inv = J.transpose() * (J * J.transpose() + 1e-4 * Mat3::Identity()).inverse();
+  const Vec3 dq = J_inv * pos_err, qd_des = J_inv * vel_ref;
+  *tau_leg -= kp_j.cwiseProduct(dq) + kd_j.cwiseProduct(qd_des - s.qd_leg[leg]);
+  motor->kp.segment<3>(3 * leg) = kp_j;
+  motor->kd.segment<3>(3 * leg) = kd_j;
+  motor->q_des.segment<3>(3 * leg) = q_leg + dq + cfg_.motor_lead * qd_des;
+  motor->qd_des.segment<3>(3 * leg) = qd_des;
+}
+
 JointCommand LocomotionController::Update(long tick, const RobotState& s) {
   step_ticks_ = last_update_tick_ < 0 ? 1 : std::max(1L, tick - last_update_tick_);
   last_update_tick_ = tick;
+  ApplyDueMpc(tick);  // MPC solutions whose computing time (mpc_delay) has passed
   if (cfg_.auto_stand && has_walk_gait_) AutoStand(tick, s);
   long rel = std::max(0L, tick - gait_start_tick_);
   double segment_pos = std::fmod(static_cast<double>(rel) / cfg_.ticks_per_mpc, gait_.segments);
@@ -219,6 +241,10 @@ JointCommand LocomotionController::Update(long tick, const RobotState& s) {
       const Vec3 force = cfg_.swing_kp.cwiseProduct(pos - s.foot_world[leg]) +
                          cfg_.swing_kd.cwiseProduct(vel - s.foot_vel_world[leg]);
       tau_leg = J.transpose() * force + s.leg_bias[leg];
+      // Its PD runs in the motors too (as the swing's): the joints' share of the reference
+      // velocity is what is left after the body's own motion at the foot.
+      PdToMotors(leg, J, cfg_.swing_kp, cfg_.swing_kd, pos - s.foot_world[leg],
+                 vel - (s.foot_vel_world[leg] - J * s.qd_leg[leg]), s, &tau_leg, &motor);
       ref_pos[leg] = pos;
       ref_vel[leg] = vel;
       ref_acc[leg] = Vec3::Zero();
@@ -264,26 +290,7 @@ JointCommand LocomotionController::Update(long tick, const RobotState& s) {
         force += lambda * (a_ref - Jb_dot * s.qd_leg[leg]);
       }
       tau_leg = Jb.transpose() * force + s.leg_bias[leg];
-      {
-        // The motors carry the diagonal of the swing law's joint stiffness and damping
-        // around the joint targets (linearized IK of the body-frame reference); the host
-        // keeps the rest: tau_ff = tau - (its PD part at the host's state).
-        Vec3 kp_j = (Jb.transpose() * kp.asDiagonal() * Jb).diagonal();
-        Vec3 kd_j = (Jb.transpose() * cfg_.swing_kd.asDiagonal() * Jb).diagonal();
-        Vec3 kp_max, kd_max;
-        const Vec3 q_leg = s.q_joint.segment<3>(3 * leg);
-        GainCap(q_leg, &kp_max, &kd_max);
-        kp_j = kp_j.cwiseMin(kp_max);
-        kd_j = kd_j.cwiseMin(kd_max);
-        const Mat3 J_inv =
-            Jb.transpose() * (Jb * Jb.transpose() + 1e-4 * Mat3::Identity()).inverse();
-        const Vec3 dq = J_inv * (p_ref - p_b), qd_des = J_inv * v_ref;
-        tau_leg -= kp_j.cwiseProduct(dq) + kd_j.cwiseProduct(qd_des - s.qd_leg[leg]);
-        motor.kp.segment<3>(3 * leg) = kp_j;
-        motor.kd.segment<3>(3 * leg) = kd_j;
-        motor.q_des.segment<3>(3 * leg) = q_leg + dq + cfg_.motor_lead * qd_des;
-        motor.qd_des.segment<3>(3 * leg) = qd_des;
-      }
+      PdToMotors(leg, Jb, kp, cfg_.swing_kd, p_ref - p_b, v_ref, s, &tau_leg, &motor);
       ref_pos[leg] = pos;
       ref_vel[leg] = vel;
       ref_acc[leg] = acc;
@@ -295,11 +302,10 @@ JointCommand LocomotionController::Update(long tick, const RobotState& s) {
 
   // WBIC tasks in priority order: body orientation, body position (CoM reference), swing feet.
   const WbicParams& wp = wbic_.params();
-  const int nv = static_cast<int>(s.A.rows());
   const double t_ref = (tick - wbc_tick_) * cfg_.physics_dt;
-  std::vector<WbicTask> tasks;
+  std::vector<WbicTask>& tasks = tasks_;  // reused: keeps its capacity, no allocation per tick
+  tasks.clear();
   WbicTask ori;
-  ori.J = Eigen::MatrixXd::Zero(3, nv);
   ori.J.block<3, 3>(0, 3) = s.R;  // world angular velocity = R * body angular velocity
   const Mat3 R_des = RotZ(yaw_des_ + cmd_.yaw_rate * t_ref);
   const Eigen::AngleAxisd ori_err(R_des * Rt);
@@ -310,7 +316,6 @@ JointCommand LocomotionController::Update(long tick, const RobotState& s) {
   ori.kd = wp.kd_body_ori;
   tasks.push_back(ori);
   WbicTask pos;
-  pos.J = Eigen::MatrixXd::Zero(3, nv);
   pos.J.block<3, 3>(0, 0) = Mat3::Identity();
   pos.err = wbc_pos_ + wbc_vel_ * t_ref - s.com;
   for (int i = 0; i < 2; ++i)
@@ -350,6 +355,39 @@ JointCommand LocomotionController::Update(long tick, const RobotState& s) {
 }
 
 void LocomotionController::RunMpc(long tick, double segment_pos, const RobotState& s) {
+  BuildMpcProblem(tick, segment_pos, s);
+  last_ = mpc_.Solve(mpc_prob_);
+  ++mpc_solves_;
+  AcceptMpc(tick, last_);
+}
+
+void LocomotionController::AcceptMpc(long tick, const MpcSolution& sol) {
+  const long delay = std::lround(cfg_.mpc_delay / cfg_.physics_dt);
+  if (delay <= 0) {
+    if (sol.ok) forces_ = sol.forces;
+    return;
+  }
+  if (pending_n_ == kMaxPending) {  // more solves in flight than slots: the oldest lands now
+    if (pending_[pending_head_].ok) forces_ = pending_[pending_head_].forces;
+    pending_head_ = (pending_head_ + 1) % kMaxPending;
+    --pending_n_;
+  }
+  PendingMpc& slot = pending_[(pending_head_ + pending_n_) % kMaxPending];
+  slot.ready_tick = tick + delay;
+  slot.ok = sol.ok;
+  slot.forces = sol.forces;
+  ++pending_n_;
+}
+
+void LocomotionController::ApplyDueMpc(long tick) {
+  while (pending_n_ > 0 && pending_[pending_head_].ready_tick <= tick) {
+    if (pending_[pending_head_].ok) forces_ = pending_[pending_head_].forces;
+    pending_head_ = (pending_head_ + 1) % kMaxPending;
+    --pending_n_;
+  }
+}
+
+void LocomotionController::BuildMpcProblem(long tick, double segment_pos, const RobotState& s) {
   const MpcParams& p = cfg_.mpc;
   const int k = p.horizon;
   // References advance by the time since the last solve (extra solves happen on touchdown).
@@ -358,7 +396,7 @@ void LocomotionController::RunMpc(long tick, double segment_pos, const RobotStat
   const double solve_dt = elapsed * cfg_.physics_dt;
   const bool is_stand = std::strcmp(gait_.name, "stand") == 0;
 
-  MpcProblem prob;
+  MpcProblem& prob = mpc_prob_;  // reused: same sizes every solve, no allocation
   prob.x0 << s.rpy, s.com, s.omega_world, s.vel_world;
 
   // Recovering from a push: the references follow the body, so the MPC only stops it.
@@ -417,8 +455,6 @@ void LocomotionController::RunMpc(long tick, double segment_pos, const RobotStat
     }
   }
 
-  last_ = mpc_.Solve(prob);
-  if (last_.ok) forces_ = last_.forces;
 }
 
 bool LocomotionController::ContactCheck() const {
