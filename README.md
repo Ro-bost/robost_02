@@ -250,10 +250,11 @@ src/robost/mpc/build/mpc_checks      # or: ctest --test-dir src/robost/mpc/build
 
 - **`--control-hz`** sets the host frame rate. The state and contact estimators run once per frame and use the frame period as their time step.
 - **`--delay-ms`** sets the transport delay of each frame.
-- **`--mpc-delay-ms`** sets the MPC computing time: a solve's forces take over this long after the state they started from. The viewer has a slider for it. In simulation (500 Hz, 2 ms) trot and walk hold up to 15 ms. Side pushes are more sensitive: with 5 ms, 10 of 18 forces between 150 and 320 N hold, against 16 of 18 with 0 ms.
+- **`--mpc-delay-ms`** sets the MPC computing time: a solve's forces take over this long after the state they started from. The viewer has a slider for it. In simulation (500 Hz, 2 ms) trot and walk hold up to 15 ms. Side pushes of 0.1 s between 150 and 320 N hold 18 of 18 forces with 0 ms, 17 of 18 with 5 ms and 16 of 18 with 10 ms.
 - **Motor frames.**
   - Every frame carries torque feedforward and PD. The motors evaluate the PD every 1 ms from their own encoder.
   - The foot PD of swing legs, and of stance legs still reaching for the ground, runs in the motors.
+  - A frame's torque field has the MIT range (hip 17, thigh and knee motors 36 N m) and the motor adds its PD after the cut. When the host's share, the total torque minus the motor PD at the current state, would exceed it, the controller lowers that joint's motor gains until the share fits. Without this, push-recovery steps cut the thigh's feedforward, and only 14 of 35 side pushes of 0.15 s held instead of 28.
   - `transmission.hpp` turns each frame into the motor's own frame, as the robot computer will do. For the knee: the position goes through the four-bar table, the gains are divided by r² and the torque by r, all clipped to the RobStride MIT ranges. The knee motor then runs its PD on the motor angle.
 - **`--profile`** prints the controller's `Update` time (mean, p99, max), the MPC split into matrix building and OSQP with the iteration count, and the heap allocations per call. After warm-up there are none. Desktop i7 numbers for trot at 500 Hz: `Update` 2 µs without a solve; with a solve, 1.6 ms (0.14 ms building plus 1.5 ms OSQP, 32 iterations on average). Run the same command on the Orin to size the MPC thread.
 - **`mpc_checks`** compares:

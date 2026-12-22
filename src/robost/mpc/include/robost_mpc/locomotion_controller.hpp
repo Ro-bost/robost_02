@@ -191,7 +191,8 @@ class LocomotionController {
  private:
   bool ContactCheck() const;
   // Largest joint-side MIT kp / kd of one leg at joint angles q_leg (knee: times r^2).
-  void GainCap(const Vec3& q_leg, Vec3* kp_max, Vec3* kd_max) const;
+  // MIT ranges at the joints (knee scaled through its linkage ratio).
+  void GainCap(const Vec3& q_leg, Vec3* kp_max, Vec3* kd_max, Vec3* tau_max = nullptr) const;
   // Moves a Cartesian PD (gains kp, kd along the axes of J's frame) into the motors: they
   // carry the diagonal of its joint stiffness and damping (J^T Kp J, J^T Kd J, within the MIT
   // gain range) around joint targets from the linearized IK of the reference (pos_err, and

@@ -93,11 +93,13 @@ void LocomotionController::AutoStand(long tick, const RobotState& s) {
   }
 }
 
-void LocomotionController::GainCap(const Vec3& q_leg, Vec3* kp_max, Vec3* kd_max) const {
+void LocomotionController::GainCap(const Vec3& q_leg, Vec3* kp_max, Vec3* kd_max,
+                                   Vec3* tau_max) const {
   const double r = cfg_.knee_ratio ? cfg_.knee_ratio(q_leg(2)) : 1.0;
   const Vec3 r2(1.0, 1.0, r * r);
   *kp_max = kMitKpMax.cwiseProduct(r2);
   *kd_max = kMitKdMax.cwiseProduct(r2);
+  if (tau_max) *tau_max = kMitTauMax.cwiseProduct(Vec3(1.0, 1.0, std::abs(r)));
 }
 
 void LocomotionController::PdToMotors(int leg, const Mat3& J, const Vec3& kp, const Vec3& kd,
@@ -106,13 +108,27 @@ void LocomotionController::PdToMotors(int leg, const Mat3& J, const Vec3& kp, co
                                       JointCommand* motor) const {
   Vec3 kp_j = (J.transpose() * kp.asDiagonal() * J).diagonal();
   Vec3 kd_j = (J.transpose() * kd.asDiagonal() * J).diagonal();
-  Vec3 kp_max, kd_max;
+  Vec3 kp_max, kd_max, tau_max;
   const Vec3 q_leg = s.q_joint.segment<3>(3 * leg);
-  GainCap(q_leg, &kp_max, &kd_max);
+  GainCap(q_leg, &kp_max, &kd_max, &tau_max);
   kp_j = kp_j.cwiseMin(kp_max);
   kd_j = kd_j.cwiseMin(kd_max);
   const Mat3 J_inv = J.transpose() * (J * J.transpose() + 1e-4 * Mat3::Identity()).inverse();
   const Vec3 dq = J_inv * pos_err, qd_des = J_inv * vel_ref;
+  // The host keeps tau - (the motors' PD at this state) as tau_ff. A large step (push
+  // recovery) makes the joints' PD share large and tau_ff large with the opposite sign; the
+  // MIT frame cuts tau_ff to its torque range (thigh 36 N m), so the motor's sum came out
+  // far from tau (side pushes held 14 of 35 instead of 31). Lower that joint's motor gains
+  // just enough that tau_ff fits: the sum at this state stays tau.
+  for (int i = 0; i < 3; ++i) {
+    const double pd = kp_j(i) * dq(i) + kd_j(i) * (qd_des(i) - s.qd_leg[leg](i));
+    const double ff = (*tau_leg)(i) - pd;
+    if (std::abs(ff) <= tau_max(i) || std::abs(pd) < 1e-9) continue;
+    const double scale =
+        std::clamp(((*tau_leg)(i) - std::clamp(ff, -tau_max(i), tau_max(i))) / pd, 0.0, 1.0);
+    kp_j(i) *= scale;
+    kd_j(i) *= scale;
+  }
   *tau_leg -= kp_j.cwiseProduct(dq) + kd_j.cwiseProduct(qd_des - s.qd_leg[leg]);
   motor->kp.segment<3>(3 * leg) = kp_j;
   motor->kd.segment<3>(3 * leg) = kd_j;

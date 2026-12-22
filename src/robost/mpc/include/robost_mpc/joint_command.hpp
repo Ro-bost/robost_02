@@ -17,6 +17,9 @@ namespace robost_mpc {
 // Joint order within a leg: hip (RS02), thigh (RS06), calf (RS06).
 inline const Vec3 kMitKpMax(500.0, 5000.0, 5000.0);  // [N m/rad]
 inline const Vec3 kMitKdMax(5.0, 100.0, 100.0);      // [N m s/rad]
+// MIT frame torque field range, motor side: a frame's tau_ff is cut to it before the motor
+// adds its PD.
+inline const Vec3 kMitTauMax(17.0, 36.0, 36.0);      // [N m]
 
 struct JointCommand {
   Vec12 q_des = Vec12::Zero();
