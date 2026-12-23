@@ -201,6 +201,27 @@ const ImU32 kWhite = IM_COL32(230, 230, 230, 255), kBlue = IM_COL32(90, 170, 255
             kOrange = IM_COL32(255, 170, 60, 255), kGreen = IM_COL32(90, 220, 120, 255),
             kRed = IM_COL32(255, 80, 80, 255), kGrey = IM_COL32(80, 85, 95, 255);
 
+// Xbox Series controllers with firmware 5.09 (GUID version field 0905), missing from GLFW
+// 3.3's built-in database. Same layouts as the 5.05 entries: USB (xpad) and Bluetooth.
+constexpr const char* kExtraMappings =
+    "030000005e040000120b000009050000,Xbox Series Controller,a:b0,b:b1,back:b6,dpdown:h0.4,"
+    "dpleft:h0.8,dpright:h0.2,dpup:h0.1,guide:b8,leftshoulder:b4,leftstick:b9,lefttrigger:a2,"
+    "leftx:a0,lefty:a1,rightshoulder:b5,rightstick:b10,righttrigger:a5,rightx:a3,righty:a4,"
+    "start:b7,x:b2,y:b3,platform:Linux,\n"
+    "050000005e040000130b000009050000,Xbox Series Controller,a:b0,b:b1,back:b10,dpdown:h0.4,"
+    "dpleft:h0.8,dpright:h0.2,dpup:h0.1,guide:b12,leftshoulder:b6,leftstick:b13,lefttrigger:a5,"
+    "leftx:a0,lefty:a1,rightshoulder:b7,rightstick:b14,righttrigger:a4,rightx:a2,righty:a3,"
+    "start:b11,x:b3,y:b4,platform:Linux,\n";
+
+// Adds kExtraMappings and the lines in $SDL_GAMECONTROLLERCONFIG to GLFW's database.
+void AddGamepadMappings() {
+  glfwUpdateGamepadMappings(kExtraMappings);
+  if (const char* env = std::getenv("SDL_GAMECONTROLLERCONFIG"); env && *env) {
+    if (!glfwUpdateGamepadMappings(env))
+      std::fprintf(stderr, "SDL_GAMECONTROLLERCONFIG: GLFW rejected a mapping line\n");
+  }
+}
+
 // The first connected gamepad (GLFW's SDL-style mappings), in the GamepadState convention
 // (sticks y-up). `note` explains a joystick that GLFW does not know as a gamepad.
 GamepadState ReadGamepad(std::string* name, std::string* note) {
@@ -248,6 +269,7 @@ Vec3 YawFrame(const RobotState& s, const Vec3& v) { return RotZ(s.rpy.z()).trans
 
 int RunViewer(mjModel* m, const Options& start) {
   if (!glfwInit()) throw std::runtime_error("glfwInit failed (no DISPLAY?)");
+  AddGamepadMappings();
   GLFWwindow* window = glfwCreateWindow(1500, 950, "RS06 MPC / WBIC", nullptr, nullptr);
   if (!window) throw std::runtime_error("glfwCreateWindow failed");
   glfwMakeContextCurrent(window);
