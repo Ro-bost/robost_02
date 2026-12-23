@@ -5,8 +5,11 @@
 #include <termios.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 #include <system_error>
@@ -75,6 +78,7 @@ ImuBody ToBody(const ImuSample& s, const ImuConfig& cfg) {
   Eigen::Matrix3d R_ws = s.quat.normalized().toRotationMatrix();  // sensor -> sensor world
   if (cfg.quat_world_to_sensor) R_ws.transposeInPlace();
   if (cfg.world_z_down) R_ws = Eigen::Vector3d(1.0, -1.0, -1.0).asDiagonal() * R_ws;
+  R_ws = R_ws * cfg.quat_axes;  // from the gyro / accelerometer axes
   const Eigen::Matrix3d& B = cfg.to_body;  // body <- sensor
   ImuBody b;
   b.R = R_ws * B.transpose();
@@ -103,9 +107,11 @@ EbimuParser::EbimuParser(const ImuConfig& cfg) : cfg_(cfg) {
       layout_.push_back(10);
     } else if (f == "euler" || f == "mag") {
       for (int k = 0; k < 3; ++k) layout_.push_back(-1);
+    } else if (f == "temp" || f == "dist") {
+      layout_.push_back(-1);
     } else {
       throw std::runtime_error("imu.fields: unknown output '" + f +
-                               "' (quat, euler, gyro, acc, mag, stamp)");
+                               "' (quat, euler, gyro, acc, mag, temp, dist, stamp)");
     }
   }
   len_ = 2 + 2 * int(layout_.size()) + 2;
@@ -119,6 +125,63 @@ void EbimuParser::Drop(int k) {
 }
 
 bool EbimuParser::Push(uint8_t byte, ImuSample* out) {
+  return cfg_.ascii ? PushAscii(byte, out) : PushBinary(byte, out);
+}
+
+bool EbimuParser::PushAscii(uint8_t byte, ImuSample* out) {
+  if (byte != '\n') {
+    if (line_n_ < int(sizeof line_) - 1) line_[line_n_++] = char(byte);
+    else line_long_ = true;
+    return false;
+  }
+  const int bytes = line_n_ + 1;
+  int n = line_n_;
+  const bool too_long = line_long_;
+  line_n_ = 0;
+  line_long_ = false;
+  while (n > 0 && (line_[n - 1] == '\r' || line_[n - 1] == ' ')) --n;
+  int start = 0;
+  while (start < n && line_[start] != '*') ++start;
+  if (start == n) {  // not a data line: command answers (<ok>), empty lines
+    skipped += bytes;
+    return false;
+  }
+  if (too_long) {
+    ++bad;
+    return false;
+  }
+  line_[n] = '\0';
+  double v[40];
+  const size_t want = layout_.size();
+  size_t got = 0;
+  const char* p = line_ + start + 1;
+  for (;;) {
+    char* end = nullptr;
+    const double x = std::strtod(p, &end);
+    if (end == p || !std::isfinite(x) || got >= want) {
+      ++bad;
+      return false;
+    }
+    v[got++] = x;
+    while (*end == ' ') ++end;
+    if (*end == '\0') break;
+    if (*end != ',') {
+      ++bad;
+      return false;
+    }
+    p = end + 1;
+  }
+  if (got != want) {
+    ++bad;
+    return false;
+  }
+  Assign(v, out);
+  last_line_ = bytes;
+  ++frames;
+  return true;
+}
+
+bool EbimuParser::PushBinary(uint8_t byte, ImuSample* out) {
   buf_[n_++] = byte;
   for (;;) {
     if (n_ >= 1 && buf_[0] != 0x55) {
@@ -158,20 +221,33 @@ bool EbimuParser::Push(uint8_t byte, ImuSample* out) {
       ++frames;
       return true;
     }
-    ++bad_checksum;
+    ++bad;
     Drop(1);
   }
 }
 
 void EbimuParser::Decode(ImuSample* out) const {
+  double v[32];
+  for (size_t i = 0; i < layout_.size(); ++i) {
+    const double raw = double(int16_t(uint16_t(buf_[2 + 2 * i]) << 8 | buf_[3 + 2 * i]));
+    const int role = layout_[i];
+    double scale = 1.0;
+    if (role >= 0 && role <= 3) scale = cfg_.quat_scale;
+    else if (role >= 4 && role <= 6) scale = cfg_.gyro_scale;
+    else if (role >= 7 && role <= 9) scale = cfg_.acc_scale;
+    v[i] = role == 10 ? double(uint16_t(int16_t(raw))) : raw / scale;
+  }
+  Assign(v, out);
+}
+
+void EbimuParser::Assign(const double* v, ImuSample* out) const {
   double q[4] = {0, 0, 0, 1}, g[3] = {0, 0, 0}, a[3] = {0, 0, 0};
   for (size_t i = 0; i < layout_.size(); ++i) {
-    const int16_t v = int16_t(uint16_t(buf_[2 + 2 * i]) << 8 | buf_[3 + 2 * i]);
     const int role = layout_[i];
-    if (role >= 0 && role <= 3) q[role] = v / cfg_.quat_scale;
-    else if (role >= 4 && role <= 6) g[role - 4] = v / cfg_.gyro_scale * kDeg;
-    else if (role >= 7 && role <= 9) a[role - 7] = v / cfg_.acc_scale * kG * cfg_.acc_sign;
-    else if (role == 10) out->stamp = uint16_t(v);
+    if (role >= 0 && role <= 3) q[role] = v[i];
+    else if (role >= 4 && role <= 6) g[role - 4] = v[i] * kDeg;
+    else if (role >= 7 && role <= 9) a[role - 7] = v[i] * kG * cfg_.acc_sign;
+    else if (role == 10) out->stamp = uint16_t(std::max(0.0, std::min(65535.0, v[i])));
   }
   out->quat = Eigen::Quaterniond(q[3], q[2], q[1], q[0]);  // sent as z, y, x, w
   out->gyro = Eigen::Vector3d(g[0], g[1], g[2]);
@@ -179,6 +255,24 @@ void EbimuParser::Decode(ImuSample* out) const {
 }
 
 std::vector<uint8_t> EbimuParser::Encode(const ImuSample& s) const {
+  if (cfg_.ascii) {
+    const double q[4] = {s.quat.z(), s.quat.y(), s.quat.x(), s.quat.w()};
+    std::string line = "*";
+    char num[32];
+    for (size_t i = 0; i < layout_.size(); ++i) {
+      const int role = layout_[i];
+      if (role >= 0 && role <= 3) std::snprintf(num, sizeof num, "%.4f", q[role]);
+      else if (role >= 4 && role <= 6) std::snprintf(num, sizeof num, "%.2f", s.gyro(role - 4) / kDeg);
+      else if (role >= 7 && role <= 9)
+        std::snprintf(num, sizeof num, "%.4f", s.acc(role - 7) * cfg_.acc_sign / kG);
+      else if (role == 10) std::snprintf(num, sizeof num, "%u", unsigned(s.stamp % 60000u));
+      else std::snprintf(num, sizeof num, "0.0");
+      if (i) line += ',';
+      line += num;
+    }
+    line += "\r\n";
+    return std::vector<uint8_t>(line.begin(), line.end());
+  }
   std::vector<uint8_t> f(size_t(len_), 0);
   f[0] = f[1] = 0x55;
   const double q[4] = {s.quat.z(), s.quat.y(), s.quat.x(), s.quat.w()};
@@ -238,7 +332,7 @@ void ImuReader::Run(int cpu) {
         have_ = true;
       }
     frames_ = parser_.frames;
-    bad_ = parser_.bad_checksum;
+    bad_ = parser_.bad;
     variant_ = parser_.checksum_variant();
   }
 }
@@ -253,6 +347,34 @@ bool ImuReader::Latest(ImuSample* s) const {
   if (!cached_have_) return false;
   *s = cached_;
   return true;
+}
+
+std::string ImuReader::Command(const std::string& cmd, int timeout_ms, std::string* seen) {
+  if (thread_.joinable()) throw std::logic_error("ImuReader::Command after Start");
+  tcflush(fd_, TCIFLUSH);  // no-op on a pipe (fake IMU)
+  Send(cmd);
+  std::string got;
+  const int64_t end = NowNs() + int64_t(timeout_ms) * 1000000;
+  std::string result;
+  char buf[256];
+  while (NowNs() < end) {
+    pollfd p{fd_, POLLIN, 0};
+    if (poll(&p, 1, 20) <= 0) continue;
+    const ssize_t n = read(fd_, buf, sizeof buf);
+    if (n <= 0) continue;
+    got.append(buf, size_t(n));
+    if (got.find("<ok>") != std::string::npos) {
+      result = "ok";
+      break;
+    }
+    if (got.find("<er>") != std::string::npos) {
+      result = "er";
+      break;
+    }
+    if (got.size() > 65536) got.erase(0, got.size() - 4096);
+  }
+  if (seen) *seen = got;
+  return result;
 }
 
 void ImuReader::Send(const std::string& text) {

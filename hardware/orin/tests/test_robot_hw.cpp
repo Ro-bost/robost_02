@@ -40,6 +40,7 @@ const char* const kKneeCsv = ROBOT_KNEE_CSV;
 
 void TestEbimu() {
   ImuConfig cfg;
+  cfg.ascii = false;
   EbimuParser enc(cfg), dec(cfg);
   ImuSample s;
   s.quat = Eigen::Quaterniond(Eigen::AngleAxisd(0.3, Eigen::Vector3d(0.2, -0.5, 1.0).normalized()));
@@ -71,7 +72,52 @@ void TestEbimu() {
   for (uint8_t b : frame)
     if (dec.Push(b, &out)) ++got;
   CHECK(got == before + 1);
-  CHECK(dec.bad_checksum >= 1);
+  CHECK(dec.bad >= 1);
+}
+
+void TestEbimuAscii() {
+  ImuConfig cfg;  // ascii, quat gyro acc stamp
+  EbimuParser enc(cfg), dec(cfg);
+  ImuSample s;
+  s.quat = Eigen::Quaterniond(Eigen::AngleAxisd(0.3, Eigen::Vector3d(0.2, -0.5, 1.0).normalized()));
+  s.gyro = Eigen::Vector3d(0.5, -1.2, 2.0);
+  s.acc = Eigen::Vector3d(0.3, -0.4, 9.7);
+  s.stamp = 59999;
+  const std::vector<uint8_t> line = enc.Encode(s);
+  CHECK(line.front() == '*' && line.back() == '\n');
+  ImuSample out;
+  int got = 0;
+  // A partial line first (the reader starts mid-stream), a command answer, then the frames.
+  const std::string head = "0.1234,-0.5\r\n<ok>\r\n";
+  for (char c : head)
+    if (dec.Push(uint8_t(c), &out)) ++got;
+  CHECK(got == 0);
+  CHECK(dec.bad == 0);  // neither is a data line
+  for (uint8_t b : line)
+    if (dec.Push(b, &out)) ++got;
+  CHECK(got == 1);
+  CHECK(out.quat.angularDistance(s.quat) < 2e-4);
+  CHECK((out.gyro - s.gyro).norm() < 1e-3);
+  CHECK((out.acc - s.acc).norm() < 2e-3);
+  CHECK(out.stamp == 59999);
+  CHECK(dec.frame_bytes() == int(line.size()));
+  // A line as the sensor prints it: qz,qy,qx,qw, gyro [deg/s], acc [g], stamp [ms].
+  const std::string real = "*0.0012,-0.0025,0.0040,0.9999,0.1,-0.2,0.0,0.002,-0.001,1.001,41234\r\n";
+  for (char c : real)
+    if (dec.Push(uint8_t(c), &out)) ++got;
+  CHECK(got == 2);
+  CHECK(std::abs(out.quat.w() - 0.9999) < 1e-9 && std::abs(out.quat.z() - 0.0012) < 1e-9);
+  CHECK(std::abs(out.quat.x() - 0.0040) < 1e-9);
+  CHECK(std::abs(out.acc.z() - 1.001 * 9.80665) < 1e-9);
+  CHECK(std::abs(out.gyro.y() + 0.2 * M_PI / 180.0) < 1e-12);
+  CHECK(out.stamp == 41234);
+  // Malformed lines are dropped and counted: a value missing, a stray character, a cut line.
+  const std::string bad = "*0.1,0.2,0.3,0.9,0,0,0,0,0,1\r\n*0.1,0.2,0.3,0.9,0,0,0,0,0,1,x\r\n"
+                          "*0.1,0.2,0.3,0.9,0,0,0,0,0,1,5,7\r\n";
+  for (char c : bad)
+    if (dec.Push(uint8_t(c), &out)) ++got;
+  CHECK(got == 2);
+  CHECK(dec.bad == 3);
 }
 
 void TestImuMapping() {
@@ -110,6 +156,25 @@ void TestImuMapping() {
   const Eigen::Matrix3d D = Eigen::Vector3d(1, -1, -1).asDiagonal();
   n.quat = Eigen::Quaterniond((D * R_body * B).transpose());
   CHECK((ToBody(n, ned).R - R_body).norm() < 1e-9);
+  // The EBIMU-9DOFV6: a z-down world and z-down quaternion body axes (x -y -z), while the
+  // gyro and accelerometer use the sensor's z-up axes. Read as z-up, roll agrees and pitch
+  // and yaw flip sign: the gravity check shows it.
+  ImuConfig ebimu = cfg;
+  ebimu.world_z_down = true;
+  ebimu.quat_axes = D;
+  ImuSample e = s;
+  e.quat = Eigen::Quaterniond(D * R_body * B * D);
+  CHECK((ToBody(e, ebimu).R - R_body).norm() < 1e-9);
+  CHECK(GravityMismatchDeg(ToBody(e, ebimu)) < 1e-6);
+  // Sensor mounted straight, robot pitched 10 deg: read as z-up the pitch comes out -10.
+  ImuConfig straight;
+  ImuSample p;
+  p.quat = Eigen::Quaterniond(D * R_body * D);
+  p.acc = R_body.transpose() * Eigen::Vector3d(0, 0, 9.81);
+  CHECK(GravityMismatchDeg(ToBody(p, straight)) > 15.0);
+  straight.world_z_down = true;
+  straight.quat_axes = D;
+  CHECK(GravityMismatchDeg(ToBody(p, straight)) < 1e-6);
 }
 
 // The robot.conf in the source tree parses (its values change with calibration: not checked).
@@ -262,6 +327,7 @@ void TestSpineFrames() {
 
 int main() {
   TestEbimu();
+  TestEbimuAscii();
   TestImuMapping();
   const RobotConfig cfg = TestConfig();
   TestMotors(cfg);

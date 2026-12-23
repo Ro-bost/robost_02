@@ -118,8 +118,10 @@ Do these in order. Each step needs the ones before it.
    direction. If it doesn't, flip `dir`.
 5. **Calibration:** `./calibrate --leg XX` for each leg, with the leg held in `calib.pose`.
    Then `deploy.sh --pull-config` and commit `robot.conf`.
-6. **IMU:** `./imu_test`: about 1000 frames/s. Pitch must grow nose down and roll must
-   grow right side down. The gravity check should stay under 3°.
+6. **IMU:** `./imu_test --raw` first: ASCII lines `*qz,qy,qx,qw,gx,gy,gz,ax,ay,az,ms`, the
+   format set up in [Ro-bost/robost_sensors](https://github.com/Ro-bost/robost_sensors/tree/main/EBIMU-9DOFV6).
+   Then `./imu_test`: about 500 frames/s with `<sor2>`. Pitch must grow nose down and roll
+   must grow right side down. The gravity check should stay under 3°.
 7. **Pad:** `./pad_test`. Every button and stick should map as expected.
 8. **Timing:** `./rs06_robot --fake` on the Jetson measures the loop and compute time
    without motors.

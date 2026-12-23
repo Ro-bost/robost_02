@@ -385,8 +385,8 @@ void Robot::Report(const std::string& reason) const {
               spi_bad_, stale_peak_, temp_peak_);
   for (SpineBoard* b : hw_.boards())
     if (b) std::printf("%s\n", b->Stats().c_str());
-  std::printf("IMU: %ld frames, %ld bad checksums | motors: %ld unknown frames\n", imu_.frames(),
-              imu_.bad_checksum(), m_.other_frames());
+  std::printf("IMU: %ld frames, %ld bad | motors: %ld unknown frames\n", imu_.frames(),
+              imu_.bad(), m_.other_frames());
   if (log_) std::printf("log: %s (%ld rows dropped)\n", log_->path().c_str(), log_->dropped());
 }
 
@@ -397,7 +397,7 @@ void CheckImu(ImuReader& imu, const ImuConfig& cfg) {
   if (imu.frames() < 20)
     throw std::runtime_error(
         "no frames from the IMU (" + cfg.device + " at " + std::to_string(cfg.baud) +
-        " baud): wiring, imu.baud, binary output (imu_test --raw shows what arrives)");
+        " baud): wiring, imu.baud, imu.format (imu_test --raw shows what arrives)");
   const long f0 = imu.frames();
   const int64_t t1 = NowNs();
   double mismatch = 0.0;
@@ -412,8 +412,8 @@ void CheckImu(ImuReader& imu, const ImuConfig& cfg) {
   }
   const double hz = double(imu.frames() - f0) / (double(NowNs() - t1) * 1e-9);
   mismatch /= std::max(1, n);
-  std::printf("IMU: %.0f frames/s, %d-byte frames, checksum variant %d, gravity check %.1f deg\n",
-              hz, imu.frame_bytes(), imu.checksum_variant(), mismatch);
+  std::printf("IMU: %.0f frames/s, %d-byte frames (%s), gravity check %.1f deg\n", hz,
+              imu.frame_bytes(), cfg.ascii ? "ascii" : "binary", mismatch);
   if (hz < 100.0)
     throw std::runtime_error(Fmt("IMU sends only %.0f frames/s: set its output rate (imu.setup, "
                                  "imu_test --setup)", hz));

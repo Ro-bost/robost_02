@@ -146,7 +146,7 @@ prints why it stopped, timing quantiles, bridge counters and the log path.
 | `motor_check --scan` | which motor ids answer on which bus (parameter reads; motors stay off) |
 | `motor_check --leg FR` | zero torque: joint angles [deg] and raw motor angles while you move the leg by hand (directions, calibration) |
 | `calibrate --leg FR` | hold the leg in `calib.pose`, press Enter: offsets from 1 s of raw angles, written into robot.conf after `y` |
-| `imu_test [--raw] [--setup]` | IMU rate, roll / pitch / yaw, gyro, acceleration, gravity check; `--raw` hex bytes; `--setup` sends `imu.setup` |
+| `imu_test [--raw] [--setup]` | IMU rate, roll / pitch / yaw, gyro, acceleration, gravity check; `--raw` the incoming lines (hex for binary output); `--setup` sends `imu.setup`, one command at a time, and shows each `<ok>` |
 | `pad_test [--keyboard]` | raw evdev codes and the mapped pad state |
 
 All of them take `--config`, `--set` and `--fake`.
@@ -165,11 +165,19 @@ All of them take `--config`, `--set` and `--fake`.
 
 `nan` offsets (legs not calibrated yet) keep `rs06_robot` from starting.
 
+**IMU format:** `imu.format = ascii` reads the sensor as
+[Ro-bost/robost_sensors](https://github.com/Ro-bost/robost_sensors/tree/main/EBIMU-9DOFV6) sets
+it up: `<soc1>` ASCII lines `*qz,qy,qx,qw,gx,gy,gz,ax,ay,az,ms` (deg/s, g, ms). `imu.baud` must
+be the sensor's current baud (921600). `binary` (`<soc2>`) reads the 0x55 0x55 frames instead.
+
 **IMU axes:** `imu.axes` names the IMU axis along body x (forward), y (left) and z (up), for
 example `-y x z`.
 
 - The gravity check catches a wrong world frame or quaternion convention (`imu.world`,
-  `imu.quat`, `imu.acc_sign`).
+  `imu.quat_axes`, `imu.quat`, `imu.acc_sign`).
+- The EBIMU-9DOFV6 sends its quaternion z-down (world and body) and its gyro and acceleration
+  z-up: `imu.world = z_down`, `imu.quat_axes = x -y -z`. Read as z-up, roll agrees but pitch
+  and yaw flip sign, and the gravity check reads twice the tilt.
 - A sensor mounted rotated shows only when the robot tilts: in `imu_test`, nose down must
   raise pitch, and right side down must raise roll. A robot that reads tilted while lying
   flat at start is refused.

@@ -186,6 +186,9 @@ RobotConfig RobotConfig::From(const Config& c) {
   ImuConfig& i = r.imu;
   i.device = c.Str("imu.device", i.device);
   i.baud = int(c.Num("imu.baud", i.baud));
+  const std::string format = c.Str("imu.format", "ascii");
+  if (format != "ascii" && format != "binary") throw std::runtime_error("config: imu.format ascii|binary");
+  i.ascii = format == "ascii";
   if (c.Has("imu.fields")) i.fields = c.Words("imu.fields");
   i.quat_scale = c.Num("imu.quat_scale", i.quat_scale);
   i.gyro_scale = c.Num("imu.gyro_scale", i.gyro_scale);
@@ -194,6 +197,7 @@ RobotConfig RobotConfig::From(const Config& c) {
   const std::string world = c.Str("imu.world", "z_up");
   if (world != "z_up" && world != "z_down") throw std::runtime_error("config: imu.world z_up|z_down");
   i.world_z_down = world == "z_down";
+  if (c.Has("imu.quat_axes")) i.quat_axes = AxesOf("imu.quat_axes", c.Words("imu.quat_axes"));
   const std::string quat = c.Str("imu.quat", "sensor_to_world");
   if (quat != "sensor_to_world" && quat != "world_to_sensor")
     throw std::runtime_error("config: imu.quat sensor_to_world|world_to_sensor");

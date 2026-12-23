@@ -50,12 +50,17 @@ struct MotorConfig {
 struct ImuConfig {
   std::string device = "/dev/ttyUSB0";
   int baud = 921600;
+  bool ascii = true;  // ASCII lines (<soc1>); false: binary frames (<soc2>)
   std::vector<std::string> fields = {"quat", "gyro", "acc", "stamp"};  // frame layout
-  double quat_scale = 10000.0;  // counts per unit
-  double gyro_scale = 10.0;     // counts per deg/s
-  double acc_scale = 1000.0;    // counts per g
+  double quat_scale = 10000.0;  // binary only: counts per unit
+  double gyro_scale = 10.0;     // binary only: counts per deg/s
+  double acc_scale = 1000.0;    // binary only: counts per g
   Eigen::Matrix3d to_body = Eigen::Matrix3d::Identity();  // body vector = to_body * imu vector
   bool world_z_down = false;    // the sensor's world frame has z down (NED-like)
+  // The quaternion's own body axes, in sensor axes: quaternion-body vector = quat_axes * sensor
+  // vector. Identity when the quaternion turns the frame of the gyro and accelerometer; the
+  // EBIMU-9DOFV6 sends a z-down one ("x -y -z", with imu.world = z_down).
+  Eigen::Matrix3d quat_axes = Eigen::Matrix3d::Identity();
   bool quat_world_to_sensor = false;  // the quaternion rotates world -> sensor (not the usual)
   double acc_sign = 1.0;        // +1: reads +1 g upward at rest (specific force)
   std::string setup;            // imu_test --setup sends this

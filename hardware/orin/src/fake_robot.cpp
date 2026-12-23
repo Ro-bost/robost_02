@@ -334,6 +334,7 @@ void FakeRobot::WriteImu() {
     const Eigen::Matrix3d R = Eigen::Quaterniond(qp[3], qp[4], qp[5], qp[6]).toRotationMatrix();
     const Eigen::Matrix3d& B = cfg_.imu.to_body;  // body <- sensor
     Eigen::Matrix3d R_ws = R * B;                 // sensor -> world (z up)
+    R_ws = R_ws * cfg_.imu.quat_axes.transpose();  // the quaternion's own body axes
     if (cfg_.imu.world_z_down) R_ws = Eigen::Vector3d(1.0, -1.0, -1.0).asDiagonal() * R_ws;
     if (cfg_.imu.quat_world_to_sensor) R_ws.transposeInPlace();
     s.quat = Eigen::Quaterniond(R_ws);

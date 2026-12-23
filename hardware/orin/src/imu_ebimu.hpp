@@ -1,11 +1,16 @@
-// EBIMU-9DOFV6 (E2BOX) on a serial port, binary ("HEX") output:
+// EBIMU-9DOFV6 (E2BOX) on a serial port. Two output formats (imu.format):
 //
-//   0x55 0x55 | int16 big endian values of the enabled outputs | uint16 checksum
+//   ascii (<soc1>, the default): one line per sample,
+//     *v1,v2,...,vn\r\n          values in the units the sensor prints
+//   binary (<soc2>):
+//     0x55 0x55 | int16 big endian values | uint16 checksum
 //
 // imu.fields lists the outputs in their order in the frame (default quat gyro acc stamp: the
-// quaternion as z, y, x, w; gyro x, y, z; acceleration x, y, z; a time stamp), imu.*_scale
-// their counts per unit. The checksum (16-bit byte sum, with or without the start bytes, high
-// byte first or last) is detected from the first frames.
+// quaternion as z, y, x, w; gyro x, y, z [deg/s]; acceleration x, y, z [g]; a time stamp
+// [ms]). Binary values are scaled by imu.*_scale (counts per unit); their checksum (16-bit byte
+// sum, with or without the start bytes, high byte first or last) is detected from the first
+// frames. ASCII lines carry no checksum: a line with the wrong number of values, or a value
+// that is not a number, is dropped.
 //
 // The sensor's axes and world frame map to the robot's through imu.axes / imu.world /
 // imu.quat; imu_test shows the result and the gravity check.
@@ -29,7 +34,7 @@ struct ImuSample {
   Eigen::Quaterniond quat = Eigen::Quaterniond::Identity();  // as the sensor sent it
   Eigen::Vector3d gyro = Eigen::Vector3d::Zero();  // [rad/s], sensor axes
   Eigen::Vector3d acc = Eigen::Vector3d::Zero();   // [m/s^2] specific force, sensor axes
-  uint16_t stamp = 0;
+  uint16_t stamp = 0;  // sensor clock (ASCII: [ms], 0..59999)
   long seq = 0;  // frames so far
 };
 
@@ -51,26 +56,34 @@ double GravityMismatchDeg(const ImuBody& b);
 class EbimuParser {
  public:
   explicit EbimuParser(const ImuConfig& cfg);
-  // One byte in; true when it completed a frame that passed the checksum (into *out).
+  // One byte in; true when it completed a valid frame (into *out).
   bool Push(uint8_t byte, ImuSample* out);
-  int frame_bytes() const { return len_; }
-  int checksum_variant() const { return variant_; }  // -1 until detected
-  long frames = 0, bad_checksum = 0, skipped = 0;
+  int frame_bytes() const { return cfg_.ascii ? last_line_ : len_; }
+  int checksum_variant() const { return variant_; }  // binary: -1 until detected; ASCII: -1
+  // bad: frames dropped (binary: checksum; ASCII: malformed line). skipped: bytes outside
+  // frames (ASCII: lines that are not data, such as the <ok> answers to commands).
+  long frames = 0, bad = 0, skipped = 0;
 
-  // Builds a frame (fake IMU, tests) with checksum variant 0 (sum from the start bytes, high
-  // byte first).
+  // Builds a frame (fake IMU, tests); binary with checksum variant 0 (sum from the start
+  // bytes, high byte first).
   std::vector<uint8_t> Encode(const ImuSample& s) const;
 
  private:
-  bool Check() const;
+  bool PushBinary(uint8_t byte, ImuSample* out);
+  bool PushAscii(uint8_t byte, ImuSample* out);
   void Decode(ImuSample* out) const;
+  void Assign(const double* v, ImuSample* out) const;  // values in sensor units, frame order
   void Drop(int k);
 
   ImuConfig cfg_;
   std::vector<int> layout_;  // per value: 0 quat z,1 y,2 x,3 w, 4..6 gyro, 7..9 acc, 10 stamp, -1 unused
-  int len_ = 0;
+  int len_ = 0;              // binary frame bytes
   uint8_t buf_[64];
   int n_ = 0;
+  char line_[160];           // ASCII line being received
+  int line_n_ = 0;
+  bool line_long_ = false;   // the line overflowed line_: dropped at its end
+  int last_line_ = 0;        // bytes of the last good ASCII line, with \r\n
   int variant_ = -1;
   int votes_[4] = {0, 0, 0, 0};
 };
@@ -87,8 +100,11 @@ class ImuReader {
   void Start(int cpu);
   bool Latest(ImuSample* s) const;  // false until the first frame
   void Send(const std::string& text);  // configuration commands
+  // Before Start(): sends one <command> and waits up to timeout_ms for the sensor's <ok> or
+  // <er>. Returns "ok", "er" or "" (no answer); *seen gets the text that came back.
+  std::string Command(const std::string& cmd, int timeout_ms, std::string* seen = nullptr);
   long frames() const { return frames_.load(); }
-  long bad_checksum() const { return bad_.load(); }
+  long bad() const { return bad_.load(); }
   int checksum_variant() const { return variant_.load(); }
   int frame_bytes() const { return parser_.frame_bytes(); }
 

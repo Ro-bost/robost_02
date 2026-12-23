@@ -6,8 +6,10 @@
 //              axes, and the gravity check (accelerometer vs orientation, small when imu.axes
 //              / imu.world / imu.quat are right). Tilt the robot nose down: pitch must grow
 //              (positive pitch = nose down); roll right side down: roll grows.
-//   --raw      the bytes as they arrive, in hex (to find the frame layout: 55 55 ...)
-//   --setup    sends imu.setup first, one <command> at a time (the sensor stores it)
+//   --raw      what arrives: the text lines (imu.format ascii) or the bytes in hex (binary,
+//              frames start 55 55)
+//   --setup    sends imu.setup first, one <command> at a time, each answered by <ok> (the
+//              sensor stores the settings)
 
 #include <poll.h>
 #include <unistd.h>
@@ -30,14 +32,14 @@ namespace {
   if (!error.empty()) std::fprintf(stderr, "imu_test: %s\n\n", error.c_str());
   std::fprintf(stderr,
                "usage: imu_test [--raw] [--setup] [--seconds S] [options]\n%s"
-               "  --raw              hex dump of the incoming bytes\n"
+               "  --raw              what arrives (text lines, or hex for binary output)\n"
                "  --setup            send imu.setup (e.g. <sof2><sog1>...) first\n"
                "  --seconds S        how long (default 60, Ctrl+C stops)\n",
                CommonOptions::Help());
   std::exit(error.empty() ? 0 : 2);
 }
 
-void Raw(int fd, double seconds) {
+void Raw(int fd, double seconds, bool ascii) {
   const int64_t t0 = NowNs();
   uint8_t buf[256];
   int col = 0;
@@ -46,6 +48,15 @@ void Raw(int fd, double seconds) {
     pollfd p{fd, POLLIN, 0};
     if (poll(&p, 1, 100) <= 0) continue;
     const ssize_t n = read(fd, buf, sizeof buf);
+    if (ascii) {  // the text as it comes; other bytes as \xNN (wrong baud shows as those)
+      for (ssize_t i = 0; i < n; ++i) {
+        const uint8_t c = buf[i];
+        if (c == '\n' || (c >= 32 && c < 127)) std::putchar(c);
+        else if (c != '\r') std::printf("\\x%02X", c);
+      }
+      total += n > 0 ? n : 0;
+      continue;
+    }
     for (ssize_t i = 0; i < n; ++i) {
       if (buf[i] == 0x55 && i + 1 < n && buf[i + 1] == 0x55 && col) {
         std::printf("\n");
@@ -92,30 +103,40 @@ int main(int argc, char** argv) {
       fake->Start(-1);
       fd = fake->TakeImuFd();
     }
-    std::printf("IMU: %s at %d baud, fields '", common.fake ? "fake" : cfg.imu.device.c_str(),
-                cfg.imu.baud);
+    std::printf("IMU: %s at %d baud, %s, fields '", common.fake ? "fake" : cfg.imu.device.c_str(),
+                cfg.imu.baud, cfg.imu.ascii ? "ascii" : "binary");
     for (const auto& f : cfg.imu.fields) std::printf(" %s", f.c_str());
     std::printf(" '\n");
     if (raw) {
       if (fd < 0) fd = OpenSerial(cfg.imu.device, cfg.imu.baud);
-      Raw(fd, seconds);
+      Raw(fd, seconds, cfg.imu.ascii);
       close(fd);
       return 0;
     }
     ImuReader imu(cfg.imu, fd);
-    if (setup) {
+    if (setup && common.fake) {
+      std::printf("fake IMU: --setup skipped\n");
+    } else if (setup) {
       if (cfg.imu.setup.empty()) throw std::runtime_error("imu.setup is empty in robot.conf");
+      imu.Send(">");  // leaves a configuration mode left open (<cfg>); harmless otherwise
+      SleepNs(100000000);
       std::string cmd;
+      int failed = 0;
       for (char c : cfg.imu.setup) {
         if (c == ' ') continue;
         cmd += c;
         if (c == '>') {
-          std::printf("send %s\n", cmd.c_str());
-          imu.Send(cmd);
-          SleepNs(200000000);
+          std::string seen;
+          const std::string r = imu.Command(cmd, 2000, &seen);
+          std::printf("send %-8s %s\n", cmd.c_str(),
+                      r == "ok" ? "ok" : r == "er" ? "REFUSED (<er>)" : "no answer");
+          if (r != "ok") ++failed;
           cmd.clear();
         }
       }
+      if (failed)
+        std::printf("%d command(s) not confirmed: check imu.baud (the sensor's current baud) "
+                    "and the commands against the manual\n", failed);
     }
     imu.Start(-1);
     const int64_t t0 = NowNs();
@@ -130,7 +151,7 @@ int main(int argc, char** argv) {
       last_frames = frames;
       ImuSample s;
       if (!imu.Latest(&s)) {
-        std::printf("no frames yet (%ld bad checksums) - try --raw\n", imu.bad_checksum());
+        std::printf("no frames yet (%ld bad) - try --raw\n", imu.bad());
         continue;
       }
       const ImuBody b = ToBody(s, cfg.imu);
@@ -138,10 +159,10 @@ int main(int argc, char** argv) {
       const double pitch = -std::asin(std::clamp(b.R(2, 0), -1.0, 1.0)) * 180.0 / M_PI;
       const double yaw = std::atan2(b.R(1, 0), b.R(0, 0)) * 180.0 / M_PI;
       std::printf("%4.0f Hz | rpy %+6.1f %+6.1f %+7.1f deg | gyro %+6.1f %+6.1f %+6.1f deg/s | "
-                  "acc %+6.2f %+6.2f %+6.2f m/s2 | gravity check %4.1f deg | bad %ld, variant %d\n",
+                  "acc %+6.2f %+6.2f %+6.2f m/s2 | gravity check %4.1f deg | bad %ld\n",
                   hz, roll, pitch, yaw, b.gyro(0) * 180.0 / M_PI, b.gyro(1) * 180.0 / M_PI,
                   b.gyro(2) * 180.0 / M_PI, b.acc(0), b.acc(1), b.acc(2), GravityMismatchDeg(b),
-                  imu.bad_checksum(), imu.checksum_variant());
+                  imu.bad());
     }
     return 0;
   } catch (const std::exception& e) {
