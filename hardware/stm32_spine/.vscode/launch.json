@@ -1,0 +1,17 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "spine (ST-LINK, OpenOCD)",
+      "type": "cortex-debug",
+      "request": "launch",
+      "servertype": "openocd",
+      "cwd": "${workspaceFolder}",
+      "executable": "${workspaceFolder}/build/spine.elf",
+      "configFiles": ["interface/stlink.cfg", "target/stm32f4x.cfg"],
+      "gdbPath": "gdb-multiarch",
+      "runToEntryPoint": "main",
+      "preLaunchTask": "build"
+    }
+  ]
+}

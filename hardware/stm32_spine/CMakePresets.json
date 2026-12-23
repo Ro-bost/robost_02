@@ -1,0 +1,31 @@
+{
+  "version": 3,
+  "configurePresets": [
+    {
+      "name": "default",
+      "displayName": "Nucleo-F446RE (arm-none-eabi-gcc)",
+      "generator": "Unix Makefiles",
+      "binaryDir": "${sourceDir}/build",
+      "toolchainFile": "${sourceDir}/cmake/arm-none-eabi.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "default",
+      "configurePreset": "default"
+    },
+    {
+      "name": "flash",
+      "configurePreset": "default",
+      "targets": ["flash"]
+    },
+    {
+      "name": "flash-all",
+      "configurePreset": "default",
+      "targets": ["flash_all"]
+    }
+  ]
+}

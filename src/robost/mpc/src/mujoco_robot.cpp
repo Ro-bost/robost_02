@@ -145,6 +145,9 @@ RobotState MujocoRobot::Read() const {
     mj_jacDot(m_, d_, jacp_dot, nullptr, d_->site_xpos + 3 * site_[leg],
               m_->site_bodyid[site_[leg]]);
     s.foot_acc_bias[leg] = Eigen::Map<const RowJ>(jacp_dot) * qvel;
+    mjtNum v6[6];  // [angular; linear], world frame
+    mj_objectVelocity(m_, d_, mjOBJ_BODY, foot_body_[leg], v6, 0);
+    s.foot_omega_world[leg] = Vec3(v6[0], v6[1], v6[2]);
   }
 
   // Normal force of the foot body against any static geom (terrain).

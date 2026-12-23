@@ -7,6 +7,7 @@
 #include <memory>
 #include <vector>
 
+#include "robost_mpc/async_mpc.hpp"
 #include "robost_mpc/convex_mpc.hpp"
 #include "robost_mpc/joint_command.hpp"
 #include "robost_mpc/robot_state.hpp"
@@ -126,6 +127,13 @@ struct ControllerConfig {
   // milliseconds (1-3 ms on a desktop CPU) and runs beside the control loop; this lets the
   // simulation test that.
   double mpc_delay = 0.0;
+  // Solve the MPC on a worker thread (AsyncMpc) instead of inside Update: the forces take over
+  // once the solve is done (and no earlier than mpc_delay after the state it started from).
+  // The robot runs it this way; the simulation with --mpc-async (its results then depend on
+  // the computer's speed).
+  bool mpc_async = false;
+  std::function<void()> mpc_thread_init;  // runs first on the worker thread
+  std::shared_ptr<AsyncMpc> mpc_worker;   // made by the first controller; config copies share it
   // Knee four-bar ratio d(motor)/d(knee) at a knee angle; scales the knee's MIT gain range
   // by r^2. Unset: ratio 1.
   std::function<double(double)> knee_ratio;
@@ -159,6 +167,7 @@ class LocomotionController {
   void SetMu(double mu) {
     cfg_.mpc.mu = mu;
     mpc_.set_mu(mu);
+    if (cfg_.mpc_worker) cfg_.mpc_worker->SetMu(mu);
     cfg_.wbic.mu = mu;
     wbic_ = Wbic(cfg_.wbic);
   }
@@ -203,11 +212,13 @@ class LocomotionController {
                   const Vec3& vel_ref, const RobotState& s, Vec3* tau_leg,
                   JointCommand* motor) const;
   // The MPC in three steps, so a robot can run the solve beside the control loop:
-  // BuildMpcProblem (references, contact plan, lever arms; control loop), mpc_.Solve, and
+  // BuildMpcProblem (references, contact plan, lever arms; control loop), the solve (here, or
+  // on the AsyncMpc worker, whose results TakeAsyncMpc picks up at each Update), and
   // AcceptMpc (the forces take over once mpc_delay has passed; ApplyDueMpc at each Update).
   void RunMpc(long tick, double segment_pos, const RobotState& s);
   void BuildMpcProblem(long tick, double segment_pos, const RobotState& s);
   void AcceptMpc(long tick, const MpcSolution& sol);
+  void TakeAsyncMpc();
   void ApplyDueMpc(long tick);
   Vec3 Foothold(int leg, const RobotState& s, double t_ahead = 0.0) const;
   void AutoStand(long tick, const RobotState& s);
@@ -252,6 +263,7 @@ class LocomotionController {
   std::vector<WbicTask> tasks_;            // WBIC tasks of the current tick (storage reused)
   MpcProblem mpc_prob_;                    // the last MPC problem (storage reused)
   long mpc_solves_ = 0;
+  int mpc_client_ = -1;                    // this controller's tag at the AsyncMpc worker
   struct PendingMpc {                      // a solve whose forces are not in use yet
     long ready_tick = 0;
     bool ok = false;

@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <stdexcept>
 #include <string>
+#include <thread>
 
 #include "simulation.hpp"
 #ifdef ROBOST_MPC_WITH_VIEWER
@@ -76,6 +77,7 @@ Options ParseArgs(int argc, char** argv) {
     else if (a == "--control-hz") o.control_hz = std::atof(next());
     else if (a == "--delay-ms") o.delay_ms = std::atof(next());
     else if (a == "--mpc-delay-ms") o.mpc_delay_ms = std::atof(next());
+    else if (a == "--mpc-async") o.mpc_async = true;
     else if (a == "--profile") o.profile = true;
     else throw std::runtime_error("unknown argument " + a);
   }
@@ -105,7 +107,12 @@ Options ParseArgs(int argc, char** argv) {
 
 int RunHeadless(Simulation& sim, double duration) {
   const auto start = std::chrono::steady_clock::now();
+  // --mpc-async: the MPC worker takes its real computing time, so the simulation keeps to real
+  // time (as on the robot); run unpaced it would get the forces many simulated ms late.
+  const bool paced = sim.options().mpc_async;
+  if (paced) std::printf("--mpc-async: simulating at real time\n");
   while (sim.d()->time < duration) {
+    if (paced) std::this_thread::sleep_until(start + std::chrono::duration<double>(sim.d()->time));
     if (!sim.Step()) {
       sim.Print();
       std::printf("FALLEN at t=%.3f s\n", sim.d()->time);

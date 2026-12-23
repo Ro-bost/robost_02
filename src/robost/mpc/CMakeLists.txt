@@ -33,12 +33,16 @@ if(NOT MUJOCO_DIR)
     message(FATAL_ERROR "Python 'mujoco' not found. Run `conda activate robost` or pass -DMUJOCO_DIR=...")
   endif()
 endif()
-file(GLOB MUJOCO_LIBRARY "${MUJOCO_DIR}/libmujoco.so*")
+# The pip wheel keeps libmujoco.so.* next to include/, the release tarball (Jetson:
+# mujoco-*-linux-aarch64.tar.gz) under lib/.
+file(GLOB MUJOCO_LIBRARY "${MUJOCO_DIR}/libmujoco.so*" "${MUJOCO_DIR}/lib/libmujoco.so*")
 if(NOT MUJOCO_LIBRARY OR NOT EXISTS "${MUJOCO_DIR}/include/mujoco/mujoco.h")
   message(FATAL_ERROR "libmujoco / headers not found under ${MUJOCO_DIR}")
 endif()
 list(GET MUJOCO_LIBRARY 0 MUJOCO_LIBRARY)
-add_library(mujoco::mujoco SHARED IMPORTED)
+get_filename_component(MUJOCO_LIB_DIR "${MUJOCO_LIBRARY}" DIRECTORY)
+# GLOBAL: a parent project (hardware/orin) links it and needs its folder for the rpath.
+add_library(mujoco::mujoco SHARED IMPORTED GLOBAL)
 set_target_properties(mujoco::mujoco PROPERTIES
   IMPORTED_LOCATION "${MUJOCO_LIBRARY}"
   INTERFACE_INCLUDE_DIRECTORIES "${MUJOCO_DIR}/include")
@@ -63,8 +67,10 @@ else()
 endif()
 
 # --- Controller library ---------------------------------------------------------
+find_package(Threads REQUIRED)
 add_library(robost_mpc_core
   src/actuator_model.cpp
+  src/async_mpc.cpp
   src/contact_estimator.cpp
   src/convex_mpc.cpp
   src/mujoco_robot.cpp
@@ -72,10 +78,11 @@ add_library(robost_mpc_core
   src/wbic.cpp
   src/locomotion_controller.cpp
   src/posture.cpp
+  src/robot_brain.cpp
   src/teleop.cpp
   src/transmission.cpp)
 target_include_directories(robost_mpc_core PUBLIC include)
-target_link_libraries(robost_mpc_core PUBLIC Eigen3::Eigen mujoco::mujoco ${OSQP_TARGET})
+target_link_libraries(robost_mpc_core PUBLIC Eigen3::Eigen mujoco::mujoco ${OSQP_TARGET} Threads::Threads)
 target_compile_options(robost_mpc_core PRIVATE -Wall -Wextra)
 
 # --- Simulation executable --------------------------------------------------------
@@ -85,11 +92,11 @@ add_executable(mpc_checks tests/mpc_checks.cpp)
 target_link_libraries(mpc_checks PRIVATE robost_mpc_core)
 target_compile_definitions(mpc_checks PRIVATE
   ROBOST_KNEE_CSV="${CMAKE_CURRENT_SOURCE_DIR}/../../../assets/robost_hw/knee_linkage.csv")
-set_target_properties(mpc_checks PROPERTIES BUILD_RPATH "${MUJOCO_DIR}")
+set_target_properties(mpc_checks PROPERTIES BUILD_RPATH "${MUJOCO_LIB_DIR}")
 enable_testing()
 add_test(NAME mpc_checks COMMAND mpc_checks)
 target_link_libraries(rs06_mpc PRIVATE robost_mpc_core)
-set_target_properties(rs06_mpc PROPERTIES BUILD_RPATH "${MUJOCO_DIR}")
+set_target_properties(rs06_mpc PROPERTIES BUILD_RPATH "${MUJOCO_LIB_DIR}")
 
 if(ROBOST_MPC_WITH_VIEWER)
   find_package(glfw3 QUIET)

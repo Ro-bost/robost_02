@@ -29,6 +29,10 @@ struct RobotState {
   Vec3 vel_world;      // base linear velocity, world
   FootArray foot_world;
   FootArray foot_vel_world;
+  // Angular velocity of each foot (world; the calf's: gyro + encoders). The foot is a ball:
+  // in stance it rolls, and the state estimator takes the contact point below it, not its
+  // center, as the point that stands still.
+  FootArray foot_omega_world;
   // Normal force on each foot [N]. Read() fills it from the simulator's contact data; with a
   // contact estimator the controller gets the estimated value instead (foot_force_true keeps
   // the simulator value for comparison only).

@@ -13,12 +13,19 @@ __pycache__/
 /build/
 /src/robost/mpc/build/
 /src/robost/leg_test/cpp/build/
+/hardware/stm32_spine/build*/
+/hardware/orin/build*/
+/hardware/orin/build.log
 /dist/
 .venv/
 venv/
 
 # Machine-local settings and logs
 MUJOCO_LOG.TXT
+/hardware/orin/logs/
+/hardware/orin/config/*.bak
+# OSQP / QDLDL sources deploy.sh copies next to the robot program on the Jetson
+/third_party/
 .env
 .env.*
 !.env.example

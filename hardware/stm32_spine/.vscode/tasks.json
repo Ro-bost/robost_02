@@ -1,0 +1,35 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "build",
+      "type": "shell",
+      "command": "cmake --preset default && cmake --build --preset default",
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": ["$gcc"]
+    },
+    {
+      "label": "flash",
+      "type": "shell",
+      "command": "cmake --build --preset flash",
+      "dependsOn": "build",
+      "problemMatcher": []
+    },
+    {
+      "label": "flash all",
+      "type": "shell",
+      "command": "cmake --build --preset flash-all",
+      "dependsOn": "build",
+      "problemMatcher": []
+    },
+    {
+      "label": "serial log",
+      "type": "shell",
+      "command": "picocom -b 115200 ${input:port}",
+      "problemMatcher": []
+    }
+  ],
+  "inputs": [
+    { "id": "port", "type": "promptString", "description": "ST-LINK serial port", "default": "/dev/ttyACM0" }
+  ]
+}

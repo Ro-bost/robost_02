@@ -239,7 +239,7 @@ src/robost/mpc/build/rs06_mpc --headless --pad-script src/robost/mpc/scenarios/p
 
 - **Pad script format.** Each row is `t,lx,ly,rx,ry,a,b,y,lb,rb`. A row holds until the next one, and `t` is simulation time in seconds.
 - **Pushes.** `--push t,fx,fy,seconds` pushes the base in the heading frame, in newtons. The option can be repeated.
-- **Code for the robot.** The teleop logic (`teleop.hpp`), the posture moves (`posture.hpp`) and the auto stand (`LocomotionController::SetWalkGait`) do not depend on GLFW or the simulator, so the robot computer can reuse them.
+- **Code for the robot.** `RobotBrain` (`robot_brain.hpp`) holds everything above the physics: the teleop (`teleop.hpp`), the posture moves (`posture.hpp`), the estimators and the controller. It does not depend on GLFW or the simulator. The simulation and the robot program ([Real robot](#real-robot)) both run it.
 
 **Rates, delays and profiling.** Physics runs at 1 kHz. The controller runs at the robot's frame rate, and its frames reach the motors late, as on the robot (Orin → SPI → STM32 → CAN → motors):
 
@@ -251,6 +251,7 @@ src/robost/mpc/build/mpc_checks      # or: ctest --test-dir src/robost/mpc/build
 - **`--control-hz`** sets the host frame rate. The state and contact estimators run once per frame and use the frame period as their time step.
 - **`--delay-ms`** sets the transport delay of each frame.
 - **`--mpc-delay-ms`** sets the MPC computing time: a solve's forces take over this long after the state they started from. The viewer has a slider for it. In simulation (500 Hz, 2 ms) trot and walk hold up to 15 ms. Side pushes of 0.1 s between 150 and 320 N hold 18 of 18 forces with 0 ms, 17 of 18 with 5 ms and 16 of 18 with 10 ms.
+- **`--mpc-async`** solves the MPC in its own thread, as the robot does. A solve's forces take over when the thread finishes, after its real computing time. Headless runs then keep to real time.
 - **Motor frames.**
   - Every frame carries torque feedforward and PD. The motors evaluate the PD every 1 ms from their own encoder.
   - The foot PD of swing legs, and of stance legs still reaching for the ground, runs in the motors.
@@ -261,6 +262,36 @@ src/robost/mpc/build/mpc_checks      # or: ctest --test-dir src/robost/mpc/build
   - the closed-form MPC discretization with the matrix exponential
   - the estimators at 1 kHz with 500 Hz
   - the motor-side PD with the joint-side PD
+
+## Real robot
+
+The robot runs the simulation's controller code (`RobotBrain`) at 500 Hz on a Jetson Orin Nano. Two Nucleo-F446RE boards relay its CAN frames to the 12 RobStride motors:
+
+```text
+Jetson Orin Nano (rs06_robot) ── SPI ──> Nucleo-F446RE ×2 (CAN bridges) ── CAN ──> 12 RobStride motors
+  EBIMU-9DOFV6 (serial), Xbox pad (Bluetooth) or the ssh keyboard
+```
+
+| Folder | What |
+|---|---|
+| [hardware/](hardware/README.md) | how it fits together, wiring, bring-up order |
+| [hardware/stm32_spine/](hardware/stm32_spine/README.md) | bridge firmware: CMake and arm-none-eabi-gcc, flashed from the terminal or a VS Code task |
+| [hardware/orin/](hardware/orin/README.md) | the robot program, the bring-up tools, `robot.conf`, `deploy.sh`, the Jetson setup |
+
+You edit on the PC. `deploy.sh` copies the changed files to the Jetson and builds them there:
+
+```bash
+hardware/orin/deploy.sh orin               # rsync to ~/robost on the Jetson "orin", build, run the tests
+hardware/orin/deploy.sh orin --firmware    # also flash the Nucleos plugged into the Jetson
+ssh orin
+cd ~/robost/hardware/orin/build && ./rs06_robot
+```
+
+The robot program also runs on the PC. With `--fake`, a simulated robot stands behind the same interfaces: bridges, MIT frames and IMU frames. This replays the whole gamepad session at real time:
+
+```bash
+hardware/orin/build/rs06_robot --fake --no-rt --pad-script src/robost/mpc/scenarios/pad/pad_full.csv
+```
 
 ## Training
 
@@ -320,6 +351,7 @@ the original observation size and the base-relative height reference.
 ```text
 robost/
 ├── src/robost/       Simulation, RL, CLI and analysis tools
+├── hardware/        Real robot: Jetson program, bridge firmware, wiring
 ├── tests/           Model, terrain, policy and evaluation checks
 ├── assets/          Current URDF, meshes and policy
 ├── config/          Terrain, policy, training and environment settings

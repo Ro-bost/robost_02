@@ -22,6 +22,13 @@ LocomotionController::LocomotionController(const ControllerConfig& cfg, const Ro
   yaw_des_ = initial.rpy.z();
   xy_des_ = initial.com.head<2>();
   tasks_.reserve(2 + kNumLegs);  // body orientation, body position, swing feet
+  // Until the first MPC forces take over (mpc_delay, or the worker's first solve) each leg
+  // carries a quarter of the weight, as the posture move that stood the robot up did.
+  for (int leg = 0; leg < kNumLegs; ++leg) forces_(3 * leg + 2) = cfg_.mpc.mass * cfg_.mpc.gravity / kNumLegs;
+  if (cfg_.mpc_async) {
+    if (!cfg_.mpc_worker) cfg_.mpc_worker = std::make_shared<AsyncMpc>(cfg_.mpc, cfg_.mpc_thread_init);
+    mpc_client_ = cfg_.mpc_worker->NewClient();
+  }
 }
 
 void LocomotionController::SetGait(const Gait& gait, long tick) {
@@ -139,6 +146,7 @@ void LocomotionController::PdToMotors(int leg, const Mat3& J, const Vec3& kp, co
 JointCommand LocomotionController::Update(long tick, const RobotState& s) {
   step_ticks_ = last_update_tick_ < 0 ? 1 : std::max(1L, tick - last_update_tick_);
   last_update_tick_ = tick;
+  if (cfg_.mpc_async) TakeAsyncMpc();  // a solve the worker finished since the last call
   ApplyDueMpc(tick);  // MPC solutions whose computing time (mpc_delay) has passed
   if (cfg_.auto_stand && has_walk_gait_) AutoStand(tick, s);
   long rel = std::max(0L, tick - gait_start_tick_);
@@ -372,9 +380,20 @@ JointCommand LocomotionController::Update(long tick, const RobotState& s) {
 
 void LocomotionController::RunMpc(long tick, double segment_pos, const RobotState& s) {
   BuildMpcProblem(tick, segment_pos, s);
+  if (cfg_.mpc_async) {
+    cfg_.mpc_worker->Post(mpc_client_, tick, mpc_prob_);
+    return;
+  }
   last_ = mpc_.Solve(mpc_prob_);
   ++mpc_solves_;
   AcceptMpc(tick, last_);
+}
+
+void LocomotionController::TakeAsyncMpc() {
+  long solved_from = 0;  // tick of the state the solve started from
+  if (!cfg_.mpc_worker->Take(mpc_client_, &last_, &solved_from)) return;
+  ++mpc_solves_;
+  AcceptMpc(solved_from, last_);
 }
 
 void LocomotionController::AcceptMpc(long tick, const MpcSolution& sol) {
