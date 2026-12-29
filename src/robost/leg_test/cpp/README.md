@@ -4,6 +4,12 @@ C++ port of the part of the RobStride Python SDK (`robstride_dynamics`) that the
 test uses, plus a CAN loop benchmark. The frames match the SDK byte for byte
 (`test_robstride`; RS06 MIT range from the manual, 50 rad/s and 36 N m).
 
+This is the single-leg bench on a USB-CAN adapter. The four-leg robot does not use
+SocketCAN: its Jetson reaches the motors over SPI through two CAN bridges
+([hardware/](../../../../hardware/README.md)). `hardware/orin` builds `robstride.*` from this
+folder, so check the robot program's tests (`ctest --test-dir hardware/orin/build`) after you
+change it.
+
 ```bash
 cmake -S src/robost/leg_test/cpp -B src/robost/leg_test/cpp/build && cmake --build src/robost/leg_test/cpp/build -j
 src/robost/leg_test/cpp/build/test_robstride          # frame encoding vs the SDK
@@ -20,8 +26,7 @@ B=src/robost/leg_test/cpp/build
 $B/can_bench --bus can0=17:rs-06,18:rs-06 --rate 1000 --duration 10            # async (default)
 $B/can_bench --bus can0=17:rs-06,18:rs-06 --rate 1000 --duration 10 --mode sync
 sudo $B/can_bench --bus can0=17:rs-06,18:rs-06 --rate 1000 --fifo 80 --cpu 3 --csv /tmp/bench.csv
-# Jetson, four legs: one --bus per adapter
-$B/can_bench --bus can0=16:rs-02,17:rs-06,18:rs-06 --bus can1=... --bus can2=... --bus can3=...
+$B/can_bench --bus can0=16:rs-02,17:rs-06,18:rs-06 --bus can1=...   # one --bus per adapter
 ```
 
 - `async`: each tick reads the replies already received, then sends (never waits).

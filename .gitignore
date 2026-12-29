@@ -21,6 +21,7 @@ __pycache__/
 venv/
 
 # Machine-local settings and logs
+/.vscode/
 MUJOCO_LOG.TXT
 /hardware/orin/logs/
 /hardware/orin/config/*.bak

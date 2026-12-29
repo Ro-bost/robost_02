@@ -1,6 +1,12 @@
-# URDF and Stair Map Updates
+# robost_02: RS06 quadruped
 
-MuJoCo simulation for the **robost_hw quadruped** (RS06 r11, URDF v15), with an updated URDF and a stair map based on measured dimensions. Robot and terrain construction are independent of the controller, so the same scene can be used for reinforcement learning or MPC development.
+Simulation, controllers and robot software for the **robost_hw quadruped** (RS06 r11, URDF v15). The repository has three parts:
+
+- **RL on stairs** (Python, MuJoCo, mjlab): a PPO policy that climbs the measured 12 and 18 cm stair course in simulation. See [Simulation](#simulation) and [Training](#training).
+- **MPC walking** (C++): Convex MPC on flat ground, with optional WBIC, driven by an Xbox gamepad in a MuJoCo viewer. See [MPC walking](#mpc-walking-c-convex-mpc).
+- **Real robot** (C++ and C): the same MPC controller on a Jetson Orin Nano, with two STM32 CAN bridges to the 12 RobStride motors. See [Real robot](#real-robot) and [Single-leg test](#single-leg-test).
+
+Robot and terrain construction are independent of the controller, so RL and MPC use the same scene.
 
 ## Preview
 
@@ -34,6 +40,27 @@ The robot at its initial standing pose beside the complete 18 cm stair course, i
 
 Robot assets are in `assets/robost_hw/`. Terrain dimensions are in `config/courses.json`. The URDF mass, inertia, joint limits and collision geometry are retained.
 
+### Stair course and foot contact
+
+The approved side section is repeated symmetrically on ascent and descent, with
+nosings at both ends of the landing. At the default 18 cm setting, the landing's
+plain surface is 1.75 m high and its nosing tops are 1.755 m high. The first nosing
+starts at x = 0.75 m; the final nosing ends at x = 7.462 m. Nosing geom sliding
+friction is 1.25. Explicit foot–terrain pairs ensure the TPU coefficients are
+used despite MuJoCo's default maximum-of-geoms friction rule:
+
+| Foot contact surface | Sliding | Torsional | Rolling parameter | `condim` |
+|---|---:|---:|---:|---:|
+| Floor / ordinary stairs | 0.8 | 0.003 m | 0.0001 m (inactive) | 4 |
+| Nosing strips | 1.25 | 0.003 m | 0.0001 m (inactive) | 4 |
+
+`src/robost/simulation/contact.py` defines the foot material and shared contact
+pairs for CPU scenes, GPU evaluation and generated training terrain. Other
+robot collisions retain their original friction and contact dimensions.
+The included policy was independently evaluated on this stair geometry and contact material.
+
+The included RS06 policy completed **12 cm and 18 cm courses in 6/6 independent trials each** on 2026-10-05: seeds 42/43/44, two processes per seed, 0.25 m/s, 60-second limit, no resets. Flat-ground 60-second survival and numerical quality passed 3/3 trials. The same checkpoint serves all heights; **download and run it without training**. Course completion does not establish stair gait quality or hardware safety. Heights other than 12/18 cm have not been revalidated with this checkpoint. See [PROGRESS.md](PROGRESS.md) and [config/rs06_policy.json](config/rs06_policy.json) for trial measurements, provenance and historical results.
+
 ### Knee four-bar limit
 
 The knee motor drives the calf through a crossed four-bar (ground 200 mm, crank 25.001 mm, rod 192.226 mm, lever 33.5 mm; `urdf_summary.json` `knee_linkage`, ratio table `knee_linkage.csv`). The knee angle phi is 0° with the leg straight and grows as it folds (phi = −q_calf). The crank and rod line up at phi = 146.66°. That is the fold-side dead point, only 1.7° past the 145° hard stop (13.6° of crank rotation). Near it the ratio d(motor)/d(knee) climbs steeply. If the crank goes past it, the motor–knee relation reverses and position feedback runs away.
@@ -57,25 +84,6 @@ The linkage is used as built, with these rules:
 - **A training environment must apply the same range** to match the hardware.
 - **Stand-up from a crouch stays inside the limit.** `rs06_mpc --standup 2 --crouch-deg 135 --gait trot --vx 0.3` starts with every knee at 135°. The robot rises by joint PD with weight feedforward in 2 s, holds for 0.5 s, then hands over to the MPC. `--crouch-deg` accepts 70–140°. At 140° the base is about 0.18 m high, so the robot crouches rather than lying on its belly.
 - **Before changing the linkage, measure the knee range each gait actually uses** (flat trot reaches about 83°). Within the 50–145° range, no tested length set kept both a 1.4–1.6 ratio and a better dead-point margin without worsening the transmission angle.
-
-The approved side section is repeated symmetrically on ascent and descent, with
-nosings at both ends of the landing. At the default 18 cm setting, the landing's
-plain surface is 1.75 m high and its nosing tops are 1.755 m high. The first nosing
-starts at x = 0.75 m; the final nosing ends at x = 7.462 m. Nosing geom sliding
-friction is 1.25. Explicit foot–terrain pairs ensure the TPU coefficients are
-used despite MuJoCo's default maximum-of-geoms friction rule:
-
-| Foot contact surface | Sliding | Torsional | Rolling parameter | `condim` |
-|---|---:|---:|---:|---:|
-| Floor / ordinary stairs | 0.8 | 0.003 m | 0.0001 m (inactive) | 4 |
-| Nosing strips | 1.25 | 0.003 m | 0.0001 m (inactive) | 4 |
-
-`src/robost/simulation/contact.py` defines the foot material and shared contact
-pairs for CPU scenes, GPU evaluation and generated training terrain. Other
-robot collisions retain their original friction and contact dimensions.
-The included policy was independently evaluated on this stair geometry and contact material.
-
-The included RS06 policy completed **12 cm and 18 cm courses in 6/6 independent trials each** on 2026-10-05: seeds 42/43/44, two processes per seed, 0.25 m/s, 60-second limit, no resets. Flat-ground 60-second survival and numerical quality passed 3/3 trials. The same checkpoint serves all heights; **download and run it without training**. Course completion does not establish stair gait quality or hardware safety. Heights other than 12/18 cm have not been revalidated with this checkpoint. See [PROGRESS.md](PROGRESS.md) and [config/rs06_policy.json](config/rs06_policy.json) for trial measurements, provenance and historical results.
 
 ## Installation
 
@@ -144,6 +152,27 @@ MUJOCO_GL=osmesa robost-scene --headless --duration 5 \
 
 Choose a new output directory when repeating a scene command. `glfw` opens the desktop viewer, `egl` provides headless rendering on a supported GPU, and `osmesa` provides headless software rendering. A desktop session is required for the GUI commands below.
 
+### 5. Build the C++ MPC (optional)
+
+Only the [MPC walking](#mpc-walking-c-convex-mpc) and [Real robot](#real-robot) sections need this step. Either Python stack from step 3 works.
+
+```bash
+sudo apt-get install -y cmake g++ libeigen3-dev libgl1-mesa-dev
+
+python src/robost/mpc/export_scene.py              # -> runs/mpc/scene_flat.mjb, the default --model
+python src/robost/mpc/export_scene.py --hip-motor-extra-kg 0.216 \
+  --output runs/mpc/scene_flat_hip06.mjb           # RS06 hip motors (621 g) in place of RS02 (405 g)
+
+cmake -S src/robost/mpc -B src/robost/mpc/build
+cmake --build src/robost/mpc/build -j
+ctest --test-dir src/robost/mpc/build              # mpc_checks
+```
+
+- **Activate `robost` before running `cmake`.** CMake takes the MuJoCo library and headers from the environment's `mujoco` package. To use another copy, pass `-DMUJOCO_DIR=...`.
+- **Network access:** the first configure downloads OSQP v1.0.0 and Dear ImGui. Without the `libglfw3-dev` package, it also downloads the GLFW header. Without GLFW, CMake builds `rs06_mpc` without the viewer.
+- **The build targets the CPU it runs on** (`-march=native`). For the Jetson, build on the Jetson: `deploy.sh` does this. Do not copy a PC build.
+- **Export the scene again** after you change the URDF or `robost.cli.scene`. The robot program also loads `runs/mpc/scene_flat.mjb`, and its MuJoCo version must match.
+
 ## Simulation
 
 Preview the robot or run the stair scene with bounded standing control:
@@ -193,7 +222,33 @@ MUJOCO_GL=egl robost-evaluate \
 
 Evaluation uses one environment with automatic resets disabled. It stops at the first failure. Completion requires each foot to land on the exit floor, followed by two seconds with all feet beyond x = 7.612 m. Bypassing the stairs fails the trial. The exit boundary comes from the generated course metadata.
 
-### MPC walking with an Xbox gamepad
+## MPC walking (C++ Convex MPC)
+
+`rs06_mpc` walks the robot on flat ground in MuJoCo with a Convex MPC (OSQP), swing-leg control and state and contact estimators. By default the MPC contact forces become joint torques through `Jᵀf + bias`. `--wbic`, or the viewer's checkbox, adds whole-body impulse control on top. Build it first ([Installation step 5](#5-build-the-c-mpc-optional)).
+
+The MPC handles flat ground only. Its stair code was removed on 2026-12-07 so that flat walking could be finished first. [STAIRS.md](src/robost/mpc/STAIRS.md) records what the stair work found and how to recover that code.
+
+```bash
+src/robost/mpc/build/rs06_mpc --headless --gait trot --vx 0.5 --duration 10
+src/robost/mpc/build/rs06_mpc --headless --cmd-script src/robost/mpc/scenarios/turn_in_place.csv
+```
+
+| Option | What it does |
+|---|---|
+| `--headless` | Runs without a window, for 10 s unless `--duration`, `--cmd-script` or `--pad-script` is given. |
+| `--gait G` | `stand`, `trot` (default), `flying_trot`, `bound`, `pace`, `pronk`, `walk` or `gallop`. |
+| `--vx`, `--vy`, `--yaw-rate` | A fixed command in m/s and rad/s, used when teleop is off: in headless runs, or in the viewer with `--no-teleop`. |
+| `--cmd-script F` | Piecewise-constant commands from a CSV with columns `t,vx,vy,yaw_rate`. Examples are in `src/robost/mpc/scenarios/`. |
+| `--duration S` | Simulated time in seconds. |
+| `--start-standing`, `--start-lying` | The starting pose. The viewer starts lying by default. |
+| `--standup S --crouch-deg D` | Starts crouched with the knees at D (70–140°, default 135) and rises in S seconds. |
+| `--wbic` | Turns WBIC on. |
+| `--true-state`, `--true-contact` | Gives the controller the simulator's state or contacts instead of the estimators' output. |
+| `--hip-motor rs06 --model runs/mpc/scene_flat_hip06.mjb` | RS06 hip motors in place of RS02, as a what-if. |
+
+The timing and motor-frame options are described in [Rates, delays and profiling](#rates-delays-and-profiling) below.
+
+### Xbox gamepad teleop
 
 The MPC viewer starts with the robot lying on the floor and its motors damped, as after power-on. You drive it with an Xbox Series X|S controller:
 
@@ -241,7 +296,9 @@ src/robost/mpc/build/rs06_mpc --headless --pad-script src/robost/mpc/scenarios/p
 - **Pushes.** `--push t,fx,fy,seconds` pushes the base in the heading frame, in newtons. The option can be repeated.
 - **Code for the robot.** `RobotBrain` (`robot_brain.hpp`) holds everything above the physics: the teleop (`teleop.hpp`), the posture moves (`posture.hpp`), the estimators and the controller. It does not depend on GLFW or the simulator. The simulation and the robot program ([Real robot](#real-robot)) both run it.
 
-**Rates, delays and profiling.** Physics runs at 1 kHz. The controller runs at the robot's frame rate, and its frames reach the motors late, as on the robot (Orin → SPI → STM32 → CAN → motors):
+### Rates, delays and profiling
+
+Physics runs at 1 kHz. The controller runs at the robot's frame rate, and its frames reach the motors late, as on the robot (Orin → SPI → STM32 → CAN → motors):
 
 ```bash
 src/robost/mpc/build/rs06_mpc --headless --no-teleop --gait trot --vx 0.5 --control-hz 500 --delay-ms 2 --mpc-delay-ms 5 --profile
@@ -287,11 +344,29 @@ ssh orin
 cd ~/robost/hardware/orin/build && ./rs06_robot
 ```
 
-The robot program also runs on the PC. With `--fake`, a simulated robot stands behind the same interfaces: bridges, MIT frames and IMU frames. This replays the whole gamepad session at real time:
+The robot program also runs on the PC. With `--fake`, a simulated robot stands behind the same interfaces: bridges, MIT frames and IMU frames. Build it with the `robost` environment active (after [Installation step 5](#5-build-the-c-mpc-optional)), then replay the whole gamepad session at real time:
 
 ```bash
+cmake -S hardware/orin -B hardware/orin/build
+cmake --build hardware/orin/build -j
+ctest --test-dir hardware/orin/build               # bridge logic, IMU frames, calibration math, MIT frames
 hardware/orin/build/rs06_robot --fake --no-rt --pad-script src/robost/mpc/scenarios/pad/pad_full.csv
 ```
+
+## Single-leg test
+
+`src/robost/leg_test/` tests one leg (FR) on a jig, with its three RobStride motors on a USB-CAN adapter (SocketCAN) and no bridge. It came before the four-leg robot program, which reuses its RobStride frame code (`leg_test/cpp/robstride.*`). Settings are in `config/leg_test.json`: active joints, trajectory, gains, abort limits, CAN channel and motor ids.
+
+```bash
+python -m robost.leg_test.run_sim                  # MuJoCo leg, same trajectory and controller
+sudo ip link set can1 up type can bitrate 1000000   # the adapter named in real.channel
+python -m robost.leg_test.run_real --passive       # zero torque: print angles, check directions
+python -m robost.leg_test.run_real --calibrate     # leg held in real.calib_pose: print offsets
+python -m robost.leg_test.run_real                 # the test; log to runs/leg_test/real_<time>.csv
+python -m robost.leg_test.compare runs/leg_test/real.csv runs/leg_test/sim.csv   # RMS differences
+```
+
+The Python loop takes about 0.4 ms per tick, so the 1 kHz swing test runs in C++ (`leg_run`). [src/robost/leg_test/cpp/README.md](src/robost/leg_test/cpp/README.md) covers it, together with the CAN bus benchmark `can_bench`.
 
 ## Training
 
@@ -349,12 +424,18 @@ the original observation size and the base-relative height reference.
 ## Repository and development
 
 ```text
-robost/
-├── src/robost/       Simulation, RL, CLI and analysis tools
-├── hardware/        Real robot: Jetson program, bridge firmware, wiring
-├── tests/           Model, terrain, policy and evaluation checks
+robost_02/
+├── src/robost/
+│   ├── simulation/, cli/, rl/, tools/   Scene, CLI, RL environments and analysis (Python)
+│   ├── mpc/                             C++ Convex MPC / WBIC controller, simulator, viewer, scenarios
+│   └── leg_test/                        Single-leg test: Python and C++ (RobStride over SocketCAN)
+├── hardware/
+│   ├── orin/                            Jetson program rs06_robot, bring-up tools, robot.conf, deploy.sh
+│   ├── stm32_spine/                     Nucleo-F446RE CAN bridge firmware
+│   └── common/                          SPI frame format shared by both
+├── tests/           Python model, terrain, policy and evaluation checks
 ├── assets/          Current URDF, meshes and policy
-├── config/          Terrain, policy, training and environment settings
+├── config/          Terrain, policy, training, leg test and environment settings
 ├── scripts/         Environment installation
 ├── history/         Minimal RS02 reproduction package
 ├── README.md        Installation and usage
@@ -366,9 +447,11 @@ make check
 make lint
 make test-core
 make test-rl
+ctest --test-dir src/robost/mpc/build     # C++ MPC checks (after Installation step 5)
+ctest --test-dir hardware/orin/build      # robot program and bridge logic (after the Real robot build)
 ```
 
-CPU-only installations support `make check lint test-core`. RL tests require the full environment. Use `make format` to apply the shared Python format.
+CPU-only installations support `make check lint test-core`. RL tests require the full environment. Use `make format` to apply the shared Python format. The GitHub workflow runs only the Python checks, so run the two `ctest` commands yourself after changing C++ code.
 
 Add code under `src/`, tests under `tests/` and settings under `config/`. Record any changes to physical parameters or completion criteria when comparing results. Report completion, gait quality and hardware safety separately. Generated runs are excluded from Git.
 

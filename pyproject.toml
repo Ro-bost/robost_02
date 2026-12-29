@@ -5,10 +5,10 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "robost"
 version = "0.3.0"
-description = "MuJoCo simulation and locomotion controllers for the RS06 v5 quadruped"
+description = "MuJoCo simulation, RL and MPC locomotion controllers for the RS06 quadruped (URDF v15)"
 readme = "README.md"
 requires-python = ">=3.11,<3.12"
-keywords = ["quadruped", "mujoco", "robotics", "reinforcement-learning"]
+keywords = ["quadruped", "mujoco", "robotics", "reinforcement-learning", "mpc"]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Intended Audience :: Science/Research",

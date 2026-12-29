@@ -246,7 +246,7 @@ like the robot.
 | `src/hardware.*` | bridge checks, watchdog frames, motor setup / enable / disable, exchanges |
 | `src/spine_link.*` | SPI transactions (spidev), sequence numbers, reply checks |
 | `src/motors.*` | the 12 motors: ids, calibration, joint ↔ motor angles (knee linkage), MIT frames, status replies |
-| `src/imu_ebimu.*` | EBIMU binary frames, axis mapping, reader thread |
+| `src/imu_ebimu.*` | EBIMU ASCII lines (default) or binary frames, axis mapping, reader thread |
 | `src/gamepad.*` | evdev pad, ssh keyboard, pad scripts |
 | `src/robot_model.*` | the MuJoCo model filled from the sensors (RobotState for the controller) |
 | `src/safety.*`, `src/logger.*`, `src/config.*`, `src/rt.*`, `src/app.*` | checks, CSV log, robot.conf, real-time helpers, shared CLI |

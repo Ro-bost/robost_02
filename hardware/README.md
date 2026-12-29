@@ -54,18 +54,26 @@ delay (`control.delay_ms = auto`). With `spi.exchanges = 2` the delay drops to a
 | SPI3 MISO | PC11 | CN7-2 | Jetson MISO |
 | SPI3 MOSI | PC12 | CN7-3 | Jetson MOSI |
 | SPI3 NSS | PA15 | CN7-17 | Jetson CS0 |
-| Board number | PC0 | CN7-38 (A5) | open = board 0, jumper to GND = board 1 |
+| Board number | PC0 | CN7-38 (A5) | open = board 0, wire to the board's own GND = board 1 (reset after changing it) |
 | GND | | CN7-8 / CN7-19 / CN10-9 | Jetson GND, transceiver GND |
+| 5 V in | | E5V, CN7-6 (JP5 on E5V) | Jetson 5 V, pin 2 or 4 |
 | Log (115200 8N1) | PA2 / PA3 | ST-LINK USB | `/dev/ttyACM*` |
 | LED | PA5 | LD2 | short blink: idle, 1 Hz: running, 10 Hz: watchdog fired |
 
-Power each Nucleo from the USB of its ST-LINK. A USB cable to the Jetson then also carries the
-firmware upload (`deploy.sh --firmware`) and the serial log.
+**Power.** On the robot each Nucleo takes 5 V from the Jetson header (pin 2 or 4) on
+**E5V (CN7-6), with jumper JP5 on E5V**. A USB cable from each ST-LINK to the Jetson carries
+the firmware upload (`deploy.sh --firmware`) and the serial log.
+
+- **Do not feed 5 V into VIN (CN7-24).** VIN needs 7–12 V. At 5 V, LD3 lights, but the MCU
+  and the ST-LINK stay off, and `st-info --probe` reads chip id 0x000.
+- **Powering the board from USB alone** (on the bench, without the Jetson's 5 V) needs JP5 on U5V. With JP5 on E5V and no supply on E5V,
+  flashing fails with "Failed to enter SWD mode".
 
 ### CAN
 
 - **Transceiver:** a 3.3 V CAN transceiver (SN65HVD230 or similar) for each bus, with
-  3.3 V from the Nucleo (CN7-16).
+  3.3 V from the Nucleo (CN7-16). On the Seengreat SN65HVD230 modules used here, wire the Nucleo's CAN TX
+  pin to the module's CTX pin and CAN RX to CRX. The two lines do not cross.
 - **Bus layout:** one bus per leg: transceiver, then hip, thigh and calf motors in a chain.
   Twist CAN_H and CAN_L together.
 - **Termination:** 120 Ω at both ends of each bus, one at the transceiver and one at the last

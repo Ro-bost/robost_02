@@ -3,6 +3,19 @@ Their respective licenses and copyright notices apply; package distributions
 retain upstream license files. The pinned mjlab source revision is
 27577db821fe321c819072a851bdda234b89f32d (Apache-2.0).
 
+The C++ and firmware builds fetch or link these projects. None of them is
+stored in this repository, and their own licenses apply:
+
+- MuJoCo (Apache-2.0): the library from the `mujoco` Python package or a
+  MuJoCo release
+- OSQP v1.0.0 and QDLDL (Apache-2.0): fetched by src/robost/mpc/CMakeLists.txt
+- Dear ImGui v1.91.9 (MIT): fetched for the MPC viewer
+- GLFW (zlib/libpng license): the system library, and its glfw3.h header
+  (fetched when libglfw3-dev is absent)
+- Eigen (MPL-2.0): the system package libeigen3-dev
+- STMicroelectronics cmsis-device-f4 and cmsis_core (Apache-2.0): fetched at
+  fixed commits by hardware/stm32_spine/cmake/cmsis.cmake
+
 RS02 and RS06 URDF, STL, CAD-derived parameters and policy weights were supplied
 or produced for this project. No additional open-source license is assigned to
 these materials by this notice.
