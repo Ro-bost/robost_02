@@ -1,8 +1,9 @@
 """Summarize an MPC_LOG CSV written by rs06_mpc.
 
-    MPC_LOG=runs/mpc/debug.csv ./src/robost/mpc/build/rs06_mpc --headless --vx 0.2
-    python src/robost/mpc/analyze_log.py runs/mpc/debug.csv
+MPC_LOG=runs/mpc/debug.csv ./src/robost/mpc/build/rs06_mpc --headless --vx 0.2
+python src/robost/mpc/analyze_log.py runs/mpc/debug.csv
 """
+
 import csv
 import sys
 
@@ -17,8 +18,12 @@ def main(path: str, tail_s: float = 1.0) -> None:
         return
     f = lambda r, k: float(r[k])
 
-    print(f"{rows[0]['gait']} rows: {len(rows)}  ({f(rows[0], 't'):.2f}s .. {f(rows[-1], 't'):.2f}s)\n")
-    print("leg | stance: no contact | swing: in contact | stance: joint saturated | MPC fz at f_max")
+    print(
+        f"{rows[0]['gait']} rows: {len(rows)}  ({f(rows[0], 't'):.2f}s .. {f(rows[-1], 't'):.2f}s)\n"
+    )
+    print(
+        "leg | stance: no contact | swing: in contact | stance: joint saturated | MPC fz at f_max"
+    )
     for leg in LEGS:
         st = [r for r in rows if r[f"{leg}_sched"] == "1"]
         sw = [r for r in rows if r[f"{leg}_sched"] == "0"]
@@ -27,8 +32,10 @@ def main(path: str, tail_s: float = 1.0) -> None:
         sat = sum(int(r[f"{leg}_sat"]) > 0 for r in st)
         fzmax = max((f(r, f"{leg}_fz") for r in st), default=0.0)
         pct = lambda n, d: f"{100 * n / max(d, 1):5.1f}%"
-        print(f"{leg}  | {pct(miss, len(st)):>18} | {pct(drag, len(sw)):>17} | "
-              f"{pct(sat, len(st)):>23} | {fzmax:7.1f}N")
+        print(
+            f"{leg}  | {pct(miss, len(st)):>18} | {pct(drag, len(sw)):>17} | "
+            f"{pct(sat, len(st)):>23} | {fzmax:7.1f}N"
+        )
     other = sum(int(r["other_contacts"]) > 0 for r in rows)
     print(f"\nnon-foot body touching floor: {100 * other / len(rows):.1f}% of MPC ticks")
 
@@ -39,9 +46,14 @@ def main(path: str, tail_s: float = 1.0) -> None:
         if f(r, "t") < t_end - tail_s:
             continue
         legs = " | ".join(
-            f"{'S' if r[f'{l}_sched'] == '1' else 'w'} {f(r, f'{l}_cn'):6.1f} s{r[f'{l}_sat']}"
-            .ljust(14) for l in LEGS)
-        print(f"{f(r, 't'):5.2f} {f(r, 'roll'):6.3f} {f(r, 'pitch'):6.3f} | {legs} | {r['other_contacts']}")
+            f"{'S' if r[f'{l}_sched'] == '1' else 'w'} {f(r, f'{l}_cn'):6.1f} s{r[f'{l}_sat']}".ljust(
+                14
+            )
+            for l in LEGS
+        )
+        print(
+            f"{f(r, 't'):5.2f} {f(r, 'roll'):6.3f} {f(r, 'pitch'):6.3f} | {legs} | {r['other_contacts']}"
+        )
 
 
 if __name__ == "__main__":

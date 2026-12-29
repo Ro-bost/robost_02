@@ -29,8 +29,16 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 BINARY = HERE / "build" / "rs06_mpc"
 KNEE_SOFT_DEG = 140.0
-MARK = {"fall": "F", "settle": "S", "speed": "V", "yaw": "Y", "attitude": "A", "torque": "T",
-        "rms": "R", "knee": "K"}
+MARK = {
+    "fall": "F",
+    "settle": "S",
+    "speed": "V",
+    "yaw": "Y",
+    "attitude": "A",
+    "torque": "T",
+    "rms": "R",
+    "knee": "K",
+}
 
 
 def configs(args):
@@ -83,8 +91,11 @@ def held_ok(row, args):
 
 
 def cmd_scenarios(args):
-    scripts = sorted(Path(p) for p in args.scripts) if args.scripts else sorted(
-        (HERE / "scenarios").glob("*.csv"))
+    scripts = (
+        sorted(Path(p) for p in args.scripts)
+        if args.scripts
+        else sorted((HERE / "scenarios").glob("*.csv"))
+    )
     jobs = [(s, c) for c in configs(args) for s in scripts]
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -95,26 +106,33 @@ def cmd_scenarios(args):
 
     with ThreadPoolExecutor(args.jobs) as pool:
         results = list(pool.map(job, jobs))
-    print(f"{'config':40s} {'scenario':16s} {'fell':>4s} {'settle max':>10s} "
-          f"{'|err v| max':>11s} {'|err w| max':>11s} {'rms v':>6s} {'rms w':>6s} "
-          f"{'att max':>7s} {'slip':>5s} {'drag':>5s} {'tau':>5s} {'rms':>5s} {'knee':>5s}")
+    print(
+        f"{'config':40s} {'scenario':16s} {'fell':>4s} {'settle max':>10s} "
+        f"{'|err v| max':>11s} {'|err w| max':>11s} {'rms v':>6s} {'rms w':>6s} "
+        f"{'att max':>7s} {'slip':>5s} {'drag':>5s} {'tau':>5s} {'rms':>5s} {'knee':>5s}"
+    )
     for script, name, rows in results:
         segs = [r for r in rows if r["segment"] >= 0]
         whole = next(r for r in rows if r["segment"] < 0)
         settles = [r["settle"] for r in segs]
-        settle = "never" if any(math.isnan(x) for x in settles) and not whole["fell"] else (
-            f"{max(x for x in settles if not math.isnan(x)):.2f}" if settles else "-")
+        settle = (
+            "never"
+            if any(math.isnan(x) for x in settles) and not whole["fell"]
+            else (f"{max(x for x in settles if not math.isnan(x)):.2f}" if settles else "-")
+        )
         if len(segs) > 30:
             settle = "-"  # random scripts: segments are 0.1 s apart
         err_v = max(math.hypot(r["err_vx"], r["err_vy"]) for r in segs) if len(segs) <= 30 else 0
         err_w = max(abs(r["err_wz"]) for r in segs) if len(segs) <= 30 else 0
-        print(f"{name:40s} {script.stem:16s} {'YES' if whole['fell'] else 'no':>4s} "
-              f"{settle:>10s} {err_v:11.3f} {err_w:11.3f} "
-              f"{math.hypot(whole['err_vx'], whole['err_vy']):6.3f} {whole['err_wz']:6.3f} "
-              f"{max(whole['roll_rms_deg'], whole['pitch_rms_deg']):7.2f} "
-              f"{whole['slip_rms']:5.3f} {whole['drag']:5.2f} {whole['tau_ratio']:5.2f} "
-              f"{whole['rms_ratio']:5.2f} "
-              f"{whole['knee_phi_deg']:5.1f}")
+        print(
+            f"{name:40s} {script.stem:16s} {'YES' if whole['fell'] else 'no':>4s} "
+            f"{settle:>10s} {err_v:11.3f} {err_w:11.3f} "
+            f"{math.hypot(whole['err_vx'], whole['err_vy']):6.3f} {whole['err_wz']:6.3f} "
+            f"{max(whole['roll_rms_deg'], whole['pitch_rms_deg']):7.2f} "
+            f"{whole['slip_rms']:5.3f} {whole['drag']:5.2f} {whole['tau_ratio']:5.2f} "
+            f"{whole['rms_ratio']:5.2f} "
+            f"{whole['knee_phi_deg']:5.1f}"
+        )
 
 
 def cmd_grid(args):
@@ -125,7 +143,8 @@ def cmd_grid(args):
     for vx, vy, wz in grid:
         script = out / "scripts" / f"hold_{vx:g}_{vy:g}_{wz:g}.csv"
         script.write_text(
-            f"t,vx,vy,yaw_rate\n0,0,0,0\n1,{vx:g},{vy:g},{wz:g}\n{1 + args.hold:g},0,0,0\n")
+            f"t,vx,vy,yaw_rate\n0,0,0,0\n1,{vx:g},{vy:g},{wz:g}\n{1 + args.hold:g},0,0,0\n"
+        )
         for name, extra in configs(args):
             for seed in range(args.seeds):
                 jobs.append((vx, vy, wz, name, extra, script, seed + 1 if args.seeds > 1 else 0))
@@ -154,8 +173,10 @@ def cmd_grid(args):
         prev = by.get((name, vy, wz, vx), (True, ""))
         by[(name, vy, wz, vx)] = (prev[0] and ok, prev[1] or why)
     for name, _ in configs(args):
-        print(f"\n{name}   (o = pass, letter = first failed check: "
-              "F fall, S settle, V speed, Y yaw, A attitude, T peak torque, R torque rms, K knee)")
+        print(
+            f"\n{name}   (o = pass, letter = first failed check: "
+            "F fall, S settle, V speed, Y yaw, A attitude, T peak torque, R torque rms, K knee)"
+        )
         print(f"{'vy':>6s} {'wz':>6s} | " + " ".join(f"{vx:>5g}" for vx in args.vx))
         for vy, wz in itertools.product(args.vy, args.wz):
             marks = []
@@ -171,8 +192,9 @@ def floats(text):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__,
-                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     sub = parser.add_subparsers(dest="mode", required=True)
     for name in ("scenarios", "grid"):
         p = sub.add_parser(name)
@@ -181,7 +203,9 @@ def main(argv=None):
         p.add_argument("--timing", nargs="+", default=["1000/0"], help="control Hz / delay ms")
         p.add_argument("--wbic-task", nargs="+", default=["100/10"], help="WBIC task kp / kd")
         p.add_argument("--mu", nargs="+", type=float, default=[0.6])
-        p.add_argument("--sim-args", default="", help="extra rs06_mpc options, e.g. \"--hip-motor rs06\"")
+        p.add_argument(
+            "--sim-args", default="", help='extra rs06_mpc options, e.g. "--hip-motor rs06"'
+        )
         p.add_argument("--tag", default="", help="suffix for the configuration names")
         p.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) - 1))
         p.add_argument("--out", default=str(ROOT / "runs" / "mpc" / f"sweep_{name}"))

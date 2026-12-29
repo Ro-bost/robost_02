@@ -227,7 +227,9 @@ class SwingController:
             return Command.blend(joint, swing, w).clipped(q, qd, self.limit)
         p_ref, v_ref, a_ref = self.path.foot(tp)
         q_des, qd_des = self.path.joints(tp)
-        return self._swing(q, qd, p_ref, v_ref, a_ref, q_des, qd_des, self.path.joints(tp + self.lead))
+        return self._swing(
+            q, qd, p_ref, v_ref, a_ref, q_des, qd_des, self.path.joints(tp + self.lead)
+        )
 
     def _swing(self, q, qd, p_ref, v_ref, a_ref, q_des, qd_des, target=None) -> Command:
         """locomotion_controller.cpp swing law in the leg's x-z plane, clipped.
@@ -256,7 +258,9 @@ class SwingController:
         kp_joint, kd_joint = np.minimum(kp_joint, kp_max), np.minimum(kd_joint, kd_max)
         motor_part = kp_joint * (q_des - q) + kd_joint * (qd_des - qd)
         q_target, qd_target = target if target is not None else (q_des, qd_des)
-        cmd = Command(np.asarray(q_target), np.asarray(qd_target), tau - motor_part, kp_joint, kd_joint)
+        cmd = Command(
+            np.asarray(q_target), np.asarray(qd_target), tau - motor_part, kp_joint, kd_joint
+        )
         return cmd.clipped(q, qd, self.limit)
 
 

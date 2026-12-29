@@ -39,9 +39,12 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path)
     parser.add_argument(
-        "--hip-motor-extra-kg", type=float, default=0.0,
+        "--hip-motor-extra-kg",
+        type=float,
+        default=0.0,
         help="what-if: add this mass at each hip (roll) motor housing on the base, e.g. "
-             "0.216 for an RS06 (621 g) in place of the RS02 (405 g)")
+        "0.216 for an RS06 (621 g) in place of the RS02 (405 g)",
+    )
     args = parser.parse_args(argv)
     spec, model, _ = build_scene(terrain=Terrain("flat"))
     if args.hip_motor_extra_kg:

@@ -111,13 +111,17 @@ class Transmission:
         r = self.ratio(q)
         rel = self.raw_to_rel(raw_pos_now) + self.direction * (pos - np.asarray(raw_pos_now))
         q_des = np.array([rel[0], rel[1], knee_from_motor_rel(rel[2])])
-        return Command(q_des, self.direction * vel / r, self.direction * tau * r, kp * r**2, kd * r**2)
+        return Command(
+            q_des, self.direction * vel / r, self.direction * tau * r, kp * r**2, kd * r**2
+        )
 
     @staticmethod
     def torque_frame(raw_tau, raw_pos) -> np.ndarray:
         """A torque-only MIT frame (kp = kd = 0; the position field carries no command)."""
         zero = np.zeros(3)
-        return np.stack([np.asarray(raw_pos, dtype=float), zero, zero, zero, np.asarray(raw_tau, dtype=float)])
+        return np.stack(
+            [np.asarray(raw_pos, dtype=float), zero, zero, zero, np.asarray(raw_tau, dtype=float)]
+        )
 
     def offsets_for(self, raw_pos, q_ref):
         """Offsets that make the raw angles read as q_ref (calibration pose)."""

@@ -83,9 +83,7 @@ def get_hardware(payload: str = "nominal") -> Hardware:
     """Read the current RS06 nominal or supplied 5 kg comparison model."""
     if payload not in ("nominal", "5kg"):
         raise ValueError(f"Unsupported RS06 payload: {payload!r}")
-    urdf = ROBOST_HW / (
-        "robost_hw.urdf" if payload == "nominal" else "robost_hw_payload5kg.urdf"
-    )
+    urdf = ROBOST_HW / ("robost_hw.urdf" if payload == "nominal" else "robost_hw_payload5kg.urdf")
     summary = json.loads((ROBOST_HW / "urdf_summary.json").read_text())
     pose = {
         f"{leg}_{part}_joint": angle
